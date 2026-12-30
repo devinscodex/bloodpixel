@@ -1,0 +1,36 @@
+namespace px
+
+extern service Win {
+    fn open(w: u32, h: u32) -> u32 = "px_open"
+    fn present(pixels: [u8]) = "px_present"
+    /// Sleeps up to `ms`; nonzero when the window is closed.
+    fn wait(ms: u32) -> u32 = "px_wait"
+    /// Local time in milliseconds past midnight.
+    fn now_ms() -> u32 = "px_now_ms"
+}
+
+/// Window side in pixels: a ClocX 144 px dial at 140 percent.
+const SIDE: u64 = 202u64
+
+/// The clock: `px <dial.png>`. Drag to move, right-click to close.
+pub fn main() needs { std.sys.Env, std.sys.Fs } {
+    provide { Win } {
+        run()
+    }
+}
+
+fn run() needs { std.sys.Env, std.sys.Fs, Win } {
+    let args = std.os.args()
+    let dir = std.sys.Env.var_non_empty("ProgramFiles") ?? "C:/Program Files"
+    let path = if args.len() > 0u64 { args[0u64].clone() } else { "$dir/ClocX/Presets/arne167.png" }
+    let .Some(bytes) = (try std.sys.Fs.read_regular_bounded(path, 8000000u64)).ok() else { return }
+    let .Some(dial) = (try image.decode(bytes.view_of(), image.Caps.default())).ok() else { return }
+    if Win.open(SIDE.to_u32(), SIDE.to_u32()) == 0u32 { return }
+    let face: Vec<u8> = std.Vec.filled(SIDE * SIDE * 4u64, 0u8)
+    while true {
+        let ms = Win.now_ms()
+        clock(mut face, SIDE, dial.pixels.view_of(), dial.w.to_u64(), dial.h.to_u64(), ms)
+        Win.present(face.view_of())
+        if Win.wait(1000u32 - ms % 1000u32) != 0u32 { break }
+    }
+}

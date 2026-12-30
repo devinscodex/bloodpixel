@@ -1,0 +1,17 @@
+namespace px
+
+test "a disc covers its centre and leaves the corner empty" {
+    let v: Vec<u8> = std.Vec.filled(400u64, 0u8)
+    line(mut v, 10u64, 5.0, 5.0, 5.0, 5.0, 4.0, Color { r: 200u8, g: 0u8, b: 0u8 })
+    assert(v[(5u64 * 10u64 + 5u64) * 4u64] == 200u8)
+    assert(v[3u64] == 0u8)
+}
+
+test "drawing outside the buffer is clipped" {
+    let v: Vec<u8> = std.Vec.filled(64u64, 0u8)
+    line(mut v, 4u64, -20.0, -20.0, 30.0, 30.0, 3.0, Color { r: 9u8, g: 9u8, b: 9u8 })
+    let src: Vec<u8> = std.Vec.filled(16u64, 255u8)
+    image(mut v, 4u64, src.view_of(), 2u64, 2u64, 100.0, -100.0, 3.0, 1.0)
+    image(mut v, 4u64, src.view_of(), 9u64, 9u64, 2.0, 2.0, 1.0, 0.0)
+    assert(v[3u64] == 255u8)
+}

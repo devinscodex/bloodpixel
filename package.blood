@@ -1,0 +1,12 @@
+Package {
+    name: "px"
+    version: "0.1.0"
+    entry: "px.main"
+    deps: [
+        Dep { name: "image", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["px_*"]
+        windows: Link { c_sources: ["win.c"], libs: ["user32", "gdi32"] }
+    }
+}
