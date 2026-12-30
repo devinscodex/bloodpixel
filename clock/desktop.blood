@@ -16,6 +16,7 @@ const QUIT: u32 = 1u32
 const TOGGLE_SECONDS: u32 = 3u32
 const TOGGLE_DATE: u32 = 4u32
 const STYLE: u32 = 5u32
+const TOGGLE_TOP: u32 = 6u32
 /// Plus the zoom percentage.
 const ZOOM: u32 = 1000u32
 const MOVED: u32 = 2u32
@@ -26,6 +27,7 @@ struct Settings {
     zoom: u32
     seconds: bool
     date: bool
+    top: bool
     x: i32
     y: i32
 }
@@ -38,6 +40,7 @@ fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
         zoom: std.num.max(std.num.min(zoom, 400u64), 25u64).to_u32()
         seconds: (ini_number(text, "seconds") ?? 1u64) != 0u64
         date: (ini_number(text, "date") ?? 0u64) != 0u64
+        top: (ini_number(text, "top") ?? 1u64) != 0u64
         // Stored offset by 32768: monitors left of the first have negative x.
         x: (ini_number(text, "x") ?? 32848u64).to_i32() - 32768i32
         y: (ini_number(text, "y") ?? 32848u64).to_i32() - 32768i32
@@ -46,7 +49,7 @@ fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
 
 fn save_settings(dir: str, s: Settings) needs { std.sys.Fs } {
     let _ = (try std.sys.Fs.create_dir(dir)).ok()
-    let text = "style=${s.style}\nzoom=${s.zoom}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
+    let text = "style=${s.style}\nzoom=${s.zoom}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\ntop=${if s.top { 1u32 } else { 0u32 }}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
     let bytes = std.bytes.of_str(text)
     let _ = (try std.sys.Fs.write_atomic("$dir/clock.ini", bytes.view_of())).ok()
 }
@@ -97,6 +100,7 @@ fn run() needs { std.sys.Env, std.sys.Fs, bpx.Window, Menu } {
             return
         }
         opened = true
+        bpx.Window.topmost(if s.top { 1u32 } else { 0u32 })
         save_settings(dir, s)
         let mid = side.to_f32() / 2.0
         let ox = mid - style.dial.w.to_f32() * k / 2.0
@@ -138,7 +142,7 @@ fn run() needs { std.sys.Env, std.sys.Fs, bpx.Window, Menu } {
             second_area = drawn
             if dirty.x1 > dirty.x0 { bpx.Window.present(face.view_of(), dirty.x0.to_u32(), dirty.y0.to_u32(), dirty.x1.to_u32(), dirty.y1.to_u32()) }
             let period = if s.seconds { 1000u32 } else { 60000u32 }
-            let flags = (if s.seconds { 1u32 } else { 0u32 }) + (if s.date { 2u32 } else { 0u32 })
+            let flags = (if s.seconds { 1u32 } else { 0u32 }) + (if s.date { 2u32 } else { 0u32 }) + (if s.top { 4u32 } else { 0u32 })
             event = bpx.Window.wait(period - ms % period)
             if event == bpx.MENU {
                 let name = std.bytes.of_str(s.style)
@@ -153,6 +157,7 @@ fn run() needs { std.sys.Env, std.sys.Fs, bpx.Window, Menu } {
         bpx.Window.position(mut s.x, mut s.y)
         if event == TOGGLE_SECONDS { s.seconds = !s.seconds }
         if event == TOGGLE_DATE { s.date = !s.date }
+        if event == TOGGLE_TOP { s.top = !s.top }
         if event >= ZOOM { s.zoom = event - ZOOM }
         if event == STYLE {
             let name: Vec<u8> = std.Vec.filled(1024u64, 0u8)

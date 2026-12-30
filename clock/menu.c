@@ -9,7 +9,7 @@
 
 static wchar_t presets[MAX_PATH], favorites[MAX_PATH], current[MAX_PATH], chosen[MAX_PATH];
 
-enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, ZOOM = 1000, PICK = 10000, FAVORITE = 20000, GROUP = 30 };
+enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, ZOOM = 1000, PICK = 10000, FAVORITE = 20000, GROUP = 30 };
 
 static void wide(wchar_t *out, const uint8_t *text, size_t n) {
     int chars = n ? MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)n, out, MAX_PATH - 1) : 0;
@@ -106,6 +106,7 @@ uint32_t clock_menu(uint64_t owner, uint32_t zoom, uint32_t flags, const uint8_t
     AppendMenuW(top, MF_POPUP, (UINT_PTR)sizes, L"Zoom");
     AppendMenuW(top, MF_STRING | (flags & 1 ? MF_CHECKED : 0), TOGGLE_SECONDS, L"Show seconds");
     AppendMenuW(top, MF_STRING | (flags & 2 ? MF_CHECKED : 0), TOGGLE_DATE, L"Show date");
+    AppendMenuW(top, MF_STRING | (flags & 4 ? MF_CHECKED : 0), TOGGLE_TOP, L"Always on top");
     AppendMenuW(top, MF_SEPARATOR, 0, NULL);
     AppendMenuW(top, MF_STRING, QUIT, L"Quit");
     POINT p;

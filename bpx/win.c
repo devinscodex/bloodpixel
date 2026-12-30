@@ -88,6 +88,10 @@ void bpx_position(int32_t *x, int32_t *y) {
     }
 }
 
+void bpx_topmost(uint32_t on) {
+    SetWindowPos(window, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 uint64_t bpx_handle(void) { return (uint64_t)(uintptr_t)window; }
 
 uint32_t bpx_wait(uint32_t ms) {
