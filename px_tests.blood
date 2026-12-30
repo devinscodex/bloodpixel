@@ -15,3 +15,17 @@ test "drawing outside the buffer is clipped" {
     image(mut v, 4u64, src.view_of(), 9u64, 9u64, 2.0, 2.0, 1.0, 0.0)
     assert(v[3u64] == 255u8)
 }
+
+test "ini values skip comments and read hexadecimal" {
+    let ini = "; HourColor=1\nHourColor = 0x0000FF ;blue green red\n"
+    assert((ini_number(ini, "HourColor") ?? 0u64) == 255u64)
+    assert(ini_number(ini, "MinuteColor") is .None)
+}
+
+test "a sprite turns about its pivot" {
+    let v: Vec<u8> = std.Vec.filled(400u64, 0u8)
+    let src: Vec<u8> = std.Vec.filled(16u64, 255u8)
+    sprite(mut v, 10u64, src.view_of(), 4u64, 1u64, 0.0, 0.5, 5.0, 5.0, 1.0, 1.5707964)
+    assert(v[(8u64 * 10u64 + 4u64) * 4u64 + 3u64] > 0u8)
+    assert(v[(4u64 * 10u64 + 8u64) * 4u64 + 3u64] == 0u8)
+}

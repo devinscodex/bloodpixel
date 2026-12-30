@@ -7,6 +7,6 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["px_*"]
-        windows: Link { c_sources: ["win.c"], libs: ["user32", "gdi32"] }
+        windows: Link { c_sources: ["win.c"], libs: ["user32", "gdi32", "imm32"] }
     }
 }

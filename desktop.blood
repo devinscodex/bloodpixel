@@ -1,18 +1,63 @@
 namespace px
 
 extern service Win {
-    fn open(w: u32, h: u32) -> u32 = "px_open"
-    fn present(pixels: [u8]) = "px_present"
-    /// Sleeps up to `ms`; nonzero when the window is closed.
-    fn wait(ms: u32) -> u32 = "px_wait"
+    fn open(w: u32, h: u32, x: i32, y: i32) -> u32 = "px_open"
+    /// Show the rows `y0..y1`, columns `x0..x1` of the whole-window buffer.
+    fn present(pixels: [u8], x0: u32, y0: u32, x1: u32, y1: u32) = "px_present"
+    /// Sleeps up to `ms`. Returns 0 on time out, else one of the events below.
+    fn wait(ms: u32, zoom: u32, flags: u32, style: [u8]) -> u32 = "px_wait"
+    /// Where the menu finds styles and the favorites list.
+    fn paths(presets: [u8], favorites: [u8]) = "px_paths"
+    /// The style picked in the menu; returns its length.
+    fn chosen(mut name: [u8]) -> u32 = "px_chosen"
+    fn position(mut x: i32, mut y: i32) = "px_position"
+    /// Today's date, centred in the rows from `top`.
+    fn date(mut pixels: [u8], w: u32, top: u32) = "px_date"
     /// Local time in milliseconds past midnight.
     fn now_ms() -> u32 = "px_now_ms"
+    fn fail() = "px_fail"
 }
 
-/// Window side in pixels: a ClocX 144 px dial at 140 percent.
-const SIDE: u64 = 202u64
+const QUIT: u32 = 1u32
+const MOVED: u32 = 2u32
+const TOGGLE_SECONDS: u32 = 3u32
+const TOGGLE_DATE: u32 = 4u32
+const STYLE: u32 = 5u32
+/// Plus the zoom percentage.
+const ZOOM: u32 = 1000u32
+const BAR: u64 = 24u64
 
-/// The clock: `px <dial.png>`. Drag to move, right-click to close.
+struct Settings {
+    style: str
+    zoom: u32
+    seconds: bool
+    date: bool
+    x: i32
+    y: i32
+}
+
+fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
+    let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
+    let zoom = ini_number(text, "zoom") ?? 140u64
+    Settings {
+        style: ini_value(text, "style") ?? "arne167"
+        zoom: std.num.max(std.num.min(zoom, 400u64), 25u64).to_u32()
+        seconds: (ini_number(text, "seconds") ?? 1u64) != 0u64
+        date: (ini_number(text, "date") ?? 0u64) != 0u64
+        // Stored offset by 32768: monitors left of the first have negative x.
+        x: (ini_number(text, "x") ?? 32848u64).to_i32() - 32768i32
+        y: (ini_number(text, "y") ?? 32848u64).to_i32() - 32768i32
+    }
+}
+
+fn save_settings(dir: str, s: Settings) needs { std.sys.Fs } {
+    let _ = (try std.sys.Fs.create_dir(dir)).ok()
+    let text = "style=${s.style}\nzoom=${s.zoom}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
+    let bytes = std.bytes.of_str(text)
+    let _ = (try std.sys.Fs.write_atomic("$dir/clock.ini", bytes.view_of())).ok()
+}
+
+/// The clock: `px [presets-folder]`. Drag to move, right-click for the menu.
 pub fn main() needs { std.sys.Env, std.sys.Fs } {
     provide { Win } {
         run()
@@ -21,16 +66,83 @@ pub fn main() needs { std.sys.Env, std.sys.Fs } {
 
 fn run() needs { std.sys.Env, std.sys.Fs, Win } {
     let args = std.os.args()
-    let dir = std.sys.Env.var_non_empty("ProgramFiles") ?? "C:/Program Files"
-    let path = if args.len() > 0u64 { args[0u64].clone() } else { "$dir/ClocX/Presets/arne167.png" }
-    let .Some(bytes) = (try std.sys.Fs.read_regular_bounded(path, 8000000u64)).ok() else { return }
-    let .Some(dial) = (try image.decode(bytes.view_of(), image.Caps.default())).ok() else { return }
-    if Win.open(SIDE.to_u32(), SIDE.to_u32()) == 0u32 { return }
-    let face: Vec<u8> = std.Vec.filled(SIDE * SIDE * 4u64, 0u8)
+    let programs = std.sys.Env.var_non_empty("ProgramFiles") ?? "C:/Program Files"
+    let presets = if args.len() > 0u64 { args[0u64].clone() } else { "$programs/ClocX/Presets" }
+    let home = std.sys.Env.var_non_empty("APPDATA") ?? "."
+    let dir = "$home/px"
+    let s = load_settings("$dir/clock.ini")
+    let folder = std.bytes.of_str(presets)
+    let liked = std.bytes.of_str("$dir/favorites.txt")
+    Win.paths(folder.view_of(), liked.view_of())
+    let opened = false
+    // One pass per style, zoom or date change.
     while true {
-        let ms = Win.now_ms()
-        clock(mut face, SIDE, dial.pixels.view_of(), dial.w.to_u64(), dial.h.to_u64(), ms)
-        Win.present(face.view_of())
-        if Win.wait(1000u32 - ms % 1000u32) != 0u32 { break }
+        let .Some(style) = load_style(presets, s.style) else {
+            Win.fail()
+            return
+        }
+        let large = style.dial.w.to_f32().max(style.dial.h.to_f32())
+        let k = s.zoom.to_f32() / 100.0
+        let side = std.num.max(std.num.min((large * k + 0.5).to_u64(), 2048u64), 32u64)
+        k = side.to_f32() / large
+        let height = side + if s.date { BAR } else { 0u64 }
+        if Win.open(side.to_u32(), height.to_u32(), s.x, s.y) == 0u32 { return }
+        opened = true
+        let mid = side.to_f32() / 2.0
+        let ox = mid - style.dial.w.to_f32() * k / 2.0
+        let oy = mid - style.dial.h.to_f32() * k / 2.0
+        let cx = ox + style.dial.ax * k
+        let cy = oy + style.dial.ay * k
+
+        // `base` is the scaled dial, `still` adds the hour and minute hands,
+        // `face` is what is on screen.
+        let size = side * height * 4u64
+        let base: Vec<u8> = std.Vec.filled(size, 0u8)
+        image(mut base, side, style.dial.px.view_of(), style.dial.w, style.dial.h, mid, mid, k, 0.0)
+        let still: Vec<u8> = std.Vec.filled(size, 0u8)
+        let face: Vec<u8> = std.Vec.filled(size, 0u8)
+        let minute = std.u32.MAX
+        let second_area = Rect {}
+        let event = 0u32
+        while event == 0u32 {
+            let ms = Win.now_ms()
+            let second = ms / 1000u32
+            let turn = (second % 60u32).to_f32() / 60.0
+            let whole = minute != second / 60u32
+            if whole {
+                minute = second / 60u32
+                let m = (minute % 60u32).to_f32() / 60.0
+                let h = ((minute / 60u32 % 12u32).to_f32() + m) / 12.0
+                std.Vec.copy_from_slice(mut still, 0u64, base.view_of(), 0u64, size)
+                let _ = draw_hand(mut still, side, style.hour, cx, cy, k, h)
+                let _ = draw_hand(mut still, side, style.minute, cx, cy, k, m)
+                if s.date { Win.date(mut still, side.to_u32(), side.to_u32()) }
+                std.Vec.copy_from_slice(mut face, 0u64, still.view_of(), 0u64, size)
+            } else {
+                restore(mut face, still.view_of(), side, second_area)
+            }
+            let drawn = Rect {}
+            if s.seconds { drawn = draw_hand(mut face, side, style.second, cx, cy, k, turn) }
+            let dirty = if whole { Rect { x0: 0u64, y0: 0u64, x1: side, y1: height } } else { union(second_area, drawn) }
+            second_area = drawn
+            if dirty.x1 > dirty.x0 { Win.present(face.view_of(), dirty.x0.to_u32(), dirty.y0.to_u32(), dirty.x1.to_u32(), dirty.y1.to_u32()) }
+            let period = if s.seconds { 1000u32 } else { 60000u32 }
+            let flags = (if s.seconds { 1u32 } else { 0u32 }) + (if s.date { 2u32 } else { 0u32 })
+            let name = std.bytes.of_str(s.style)
+            event = Win.wait(period - ms % period, s.zoom, flags, name.view_of())
+        }
+        if event == QUIT { break }
+        Win.position(mut s.x, mut s.y)
+        if event == TOGGLE_SECONDS { s.seconds = !s.seconds }
+        if event == TOGGLE_DATE { s.date = !s.date }
+        if event >= ZOOM { s.zoom = event - ZOOM }
+        if event == STYLE {
+            let name: Vec<u8> = std.Vec.filled(1024u64, 0u8)
+            let n = Win.chosen(mut name)
+            name.truncate(n.to_u64())
+            if (try std.bytes.Bytes.from_vec(move name).to_str()).ok() is .Some(picked) { s.style = move picked }
+        }
+        save_settings(dir, s)
     }
+    if opened { save_settings(dir, s) }
 }

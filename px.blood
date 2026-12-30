@@ -58,13 +58,17 @@ pub fn line(mut out: [u8], w: u64, x0: f32, y0: f32, x1: f32, y1: f32, width: f3
 /// Draw a straight-alpha RGBA image centred on (`cx`, `cy`), scaled by `k` and
 /// turned `angle` radians clockwise about that centre.
 pub fn image(mut out: [u8], w: u64, src: [u8], sw: u64, sh: u64, cx: f32, cy: f32, k: f32, angle: f32) {
+    sprite(mut out, w, src, sw, sh, sw.to_f32() / 2.0, sh.to_f32() / 2.0, cx, cy, k, angle)
+}
+
+/// Draw a straight-alpha RGBA image with its pivot (`ax`, `ay`, in source
+/// pixels) on (`cx`, `cy`), scaled by `k` and turned `angle` radians clockwise.
+pub fn sprite(mut out: [u8], w: u64, src: [u8], sw: u64, sh: u64, ax: f32, ay: f32, cx: f32, cy: f32, k: f32, angle: f32) {
     if w == 0u64 || k <= 0.0 || sw == 0u64 || sh == 0u64 || src.len() / 4u64 / sw < sh { return }
     let h = out.len() / (w * 4u64)
     let sin = angle.sin()
     let cos = angle.cos()
-    let half_w = sw.to_f32() / 2.0
-    let half_h = sh.to_f32() / 2.0
-    let reach = k * (half_w * half_w + half_h * half_h).sqrt() + 1.0
+    let reach = k * reach_of(sw, sh, ax, ay) + 1.0
     let left = clamp_to(cx - reach, w)
     let right = clamp_to(cx + reach + 1.0, w)
     let top = clamp_to(cy - reach, h)
@@ -74,8 +78,8 @@ pub fn image(mut out: [u8], w: u64, src: [u8], sw: u64, sh: u64, cx: f32, cy: f3
         for x in left..right {
             let dx = (x.to_f32() + 0.5 - cx) / k
             // Bilinear sample at the source position of this pixel.
-            let sx = dx * cos + dy * sin + half_w - 0.5
-            let sy = dy * cos - dx * sin + half_h - 0.5
+            let sx = dx * cos + dy * sin + ax - 0.5
+            let sy = dy * cos - dx * sin + ay - 0.5
             if sx <= -1.0 || sy <= -1.0 || sx >= sw.to_f32() || sy >= sh.to_f32() { continue }
             let col = sx.floor()
             let row = sy.floor()
@@ -103,4 +107,11 @@ pub fn image(mut out: [u8], w: u64, src: [u8], sw: u64, sh: u64, cx: f32, cy: f3
             if a > 0.0 { blend(mut out, (y * w + x) * 4u64, r, g, b, a.min(1.0)) }
         }
     }
+}
+
+/// Distance from the pivot to the farthest corner, in source pixels.
+pub fn reach_of(sw: u64, sh: u64, ax: f32, ay: f32) -> f32 {
+    let x = ax.max(sw.to_f32() - ax)
+    let y = ay.max(sh.to_f32() - ay)
+    (x * x + y * y).sqrt()
 }
