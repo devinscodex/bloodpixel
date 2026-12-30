@@ -54,7 +54,7 @@ fn save_settings(dir: str, s: Settings) needs { std.sys.Fs } {
     let _ = (try std.sys.Fs.write_atomic("$dir/clock.ini", bytes.view_of())).ok()
 }
 
-/// The clock: `bpx [presets-folder]`. Drag to move, right-click for the menu.
+/// The clock: `bloodclock [presets-folder]`. Drag to move, right-click for the menu.
 pub fn main() needs { std.sys.Env, std.sys.Fs } {
     provide { bpx.Window } {
         provide { Menu } {

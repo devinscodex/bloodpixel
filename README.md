@@ -10,7 +10,7 @@ Our UI framework in Blood ("Bloodpixel"), for desktop and web.
 
 Not there yet: desktop text, widgets, pointer events, Linux.
 
-Run: `bpx.exe [styles folder]`. Drag to move, right-click for the menu. Settings,
+Run: `bloodclock.exe [styles folder]`. Drag to move, right-click for the menu. Settings,
 `favorites.txt` and the error log are in `%APPDATA%/bpx`.
 
 Build: `./build.sh [windows output folder]`. Serve `clock/web/` over HTTP.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# clock/web/bpx.wasm, and from WSL the Windows bpx.exe when an output folder is given:
+# clock/web/bpx.wasm, and from WSL the Windows bloodclock.exe when an output folder is given:
 #   ./build.sh [/mnt/c/...]
 # Needs Blood and wasm-ld; for Windows also Blood, LLVM and VS Build Tools there.
 set -e
@@ -16,6 +16,6 @@ mkdir -p "$out/bpx" "$out/clock" "$1"
 cp workspace.blood package.lock "$out/"
 cp bpx/*.blood bpx/win.c "$out/bpx/"
 cp clock/*.blood clock/menu.c "$out/clock/"
-(cd "$out" && "$win/AppData/Local/Programs/Blood/bin/blood.exe" build clock.main --release -o bpx.exe)
-cp "$out/bpx.exe" "$1/"
-(cd "$1" && "$editbin" /nologo /SUBSYSTEM:WINDOWS bpx.exe)
+(cd "$out" && "$win/AppData/Local/Programs/Blood/bin/blood.exe" build clock.main --release -o bloodclock.exe)
+cp "$out/bloodclock.exe" "$1/"
+(cd "$1" && "$editbin" /nologo /SUBSYSTEM:WINDOWS bloodclock.exe)
