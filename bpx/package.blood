@@ -1,12 +1,8 @@
 Package {
-    name: "px"
+    name: "bpx"
     version: "0.1.0"
-    entry: "px.main"
-    deps: [
-        Dep { name: "image", source: .Blood }
-    ]
     ffi: Ffi {
-        symbols: ["px_*"]
+        symbols: ["bpx_*"]
         windows: Link { c_sources: ["win.c"], libs: ["user32", "gdi32", "imm32"] }
     }
 }

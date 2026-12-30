@@ -1,4 +1,4 @@
-namespace px
+namespace clock
 
 // ClocX styles: <name>.png is the dial, <name>.ini describes the hands, and
 // optional HourPNG/MinutePNG/SecondPNG images point to three o'clock.
@@ -13,7 +13,7 @@ struct Sprite {
 
 /// One hand in dial pixels: an image, or else a line.
 struct Hand {
-    ink: Color
+    ink: bpx.Color
     length: f32
     lap: f32
     width: f32
@@ -86,7 +86,7 @@ fn load_hand(dir: str, ini: str, name: str, length: f32, width: f32) -> Hand nee
         }
     }
     Hand {
-        ink: Color { r: (bgr % 256u64).to_u8(), g: (bgr / 256u64 % 256u64).to_u8(), b: (bgr / 65536u64 % 256u64).to_u8() }
+        ink: bpx.Color { r: (bgr % 256u64).to_u8(), g: (bgr / 256u64 % 256u64).to_u8(), b: (bgr / 65536u64 % 256u64).to_u8() }
         length: ini_or(ini, "${name}Length", length)
         lap: ini_or(ini, "${name}Lap", 0.0)
         width: ini_or(ini, "${name}Width", width)
@@ -138,29 +138,30 @@ fn draw_hand(mut out: [u8], side: u64, hand: Hand, cx: f32, cy: f32, k: f32, tur
     let top = cy
     let bottom = cy
     if hand.art is .Some(art) {
-        sprite(mut out, side, art.px.view_of(), art.w, art.h, art.ax, art.ay, cx, cy, k, (turn - 0.25) * 6.2831855)
-        let reach = reach_of(art.w, art.h, art.ax, art.ay) * k
-        left = cx - reach
-        right = cx + reach
-        top = cy - reach
-        bottom = cy + reach
+        let angle = (turn - 0.25) * 6.2831855
+        bpx.sprite(mut out, side, art.px.view_of(), art.w, art.h, art.ax, art.ay, cx, cy, k, angle)
+        let reach = bpx.sprite_bounds(art.w, art.h, art.ax, art.ay, cx, cy, k, angle)
+        left = reach.left
+        right = reach.right
+        top = reach.top
+        bottom = reach.bottom
     } else {
         // ClocX lap runs behind the centre.
         let x0 = cx - sin * hand.lap * k
         let y0 = cy + cos * hand.lap * k
         let x1 = cx + sin * hand.length * k
         let y1 = cy - cos * hand.length * k
-        line(mut out, side, x0, y0, x1, y1, hand.width * k, hand.ink)
+        bpx.line(mut out, side, x0, y0, x1, y1, hand.width * k, hand.ink)
         left = x0.min(x1)
         right = x0.max(x1)
         top = y0.min(y1)
         bottom = y0.max(y1)
     }
     Rect {
-        x0: clamp_to(left - pad, side)
-        y0: clamp_to(top - pad, h)
-        x1: clamp_to(right + pad + 1.0, side)
-        y1: clamp_to(bottom + pad + 1.0, h)
+        x0: bpx.clamp_to(left - pad, side)
+        y0: bpx.clamp_to(top - pad, h)
+        x1: bpx.clamp_to(right + pad + 1.0, side)
+        y1: bpx.clamp_to(bottom + pad + 1.0, h)
     }
 }
 

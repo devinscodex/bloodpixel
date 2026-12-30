@@ -1,4 +1,4 @@
-namespace px
+namespace bpx
 
 // Software renderer over a caller-owned buffer: `w` pixels wide, premultiplied
 // RGBA, four bytes a pixel, rows from the top. Nothing here allocates.
@@ -25,7 +25,7 @@ fn blend(mut out: [u8], o: u64, r: f32, g: f32, b: f32, a: f32) {
     out[o + 3u64] = (a * 255.0 + out[o + 3u64].to_f32() * keep + 0.5).min(255.0).to_u8()
 }
 
-fn clamp_to(v: f32, limit: u64) -> u64 { v.max(0.0).min(limit.to_f32()).to_u64() }
+pub fn clamp_to(v: f32, limit: u64) -> u64 { v.max(0.0).min(limit.to_f32()).to_u64() }
 
 /// Anti-aliased line with round ends; a zero-length line is a disc.
 pub fn line(mut out: [u8], w: u64, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: Color) {
@@ -114,4 +114,25 @@ pub fn reach_of(sw: u64, sh: u64, ax: f32, ay: f32) -> f32 {
     let x = ax.max(sw.to_f32() - ax)
     let y = ay.max(sh.to_f32() - ay)
     (x * x + y * y).sqrt()
+}
+
+@derive(Copy) pub struct Bounds {
+    left: f32
+    top: f32
+    right: f32
+    bottom: f32
+}
+
+/// Where `sprite` with the same arguments can draw: its turned corners.
+pub fn sprite_bounds(sw: u64, sh: u64, ax: f32, ay: f32, cx: f32, cy: f32, k: f32, angle: f32) -> Bounds {
+    let sin = angle.sin()
+    let cos = angle.cos()
+    let area = Bounds { left: cx, top: cy, right: cx, bottom: cy }
+    let corners: [(f32, f32); 4] = [(0.0, 0.0), (sw.to_f32(), 0.0), (0.0, sh.to_f32()), (sw.to_f32(), sh.to_f32())]
+    for (px, py) in corners {
+        let x = cx + ((px - ax) * cos - (py - ay) * sin) * k
+        let y = cy + ((px - ax) * sin + (py - ay) * cos) * k
+        area = Bounds { left: area.left.min(x), top: area.top.min(y), right: area.right.max(x), bottom: area.bottom.max(y) }
+    }
+    area
 }

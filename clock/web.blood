@@ -1,7 +1,7 @@
-namespace px
+namespace clock
 
 /// Browser entry: draw the clock into `out` as straight-alpha RGBA for ImageData.
-@export("px_clock") pub fn web_clock(mut out: [u8], size: u32, dial: [u8], dial_w: u32, dial_h: u32, ms: u32) {
+@export("clock_draw") pub fn web_clock(mut out: [u8], size: u32, dial: [u8], dial_w: u32, dial_h: u32, ms: u32) {
     let n = size.to_u64()
     if out.len() != n * n * 4u64 { return }
     clock(mut out, n, dial, dial_w.to_u64(), dial_h.to_u64(), ms)

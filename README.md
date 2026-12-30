@@ -1,13 +1,16 @@
-# px
+# bpx
 
-Small software-rendered UI engine in Blood, for desktop and web.
+Our UI framework in Blood ("Bloodpixel"), for desktop and web.
 
-- `px.blood`: anti-aliased lines and discs, scaled and rotated images, into a
-  caller's premultiplied RGBA buffer. No allocation.
-- `win.c`, `desktop.blood`: Windows layered window; drag to move, right-click to close.
-- `web.blood`, `web/index.html`: WebAssembly into a canvas; text and layout are HTML and CSS.
+- `bpx/`: the framework. Software renderer (anti-aliased lines and discs, scaled
+  and turned images, into a premultiplied RGBA buffer, no allocation) and one
+  borderless per-pixel-alpha window on Windows.
+- `clock/`: the first application, a clock over ClocX styles, with a web page
+  (WebAssembly into a canvas; text and layout in HTML and CSS).
 
-First user: a clock over a ClocX PNG dial (`px.exe [dial.png]`, default arne167).
-Not there yet: text, widgets, pointer events, Linux.
+Not there yet: desktop text, widgets, pointer events, Linux.
 
-Build: `./build.sh [windows output folder]`. Serve `web/` over HTTP to try it.
+Run: `bpx.exe [styles folder]`. Drag to move, right-click for the menu. Settings,
+`favorites.txt` and the error log are in `%APPDATA%/bpx`.
+
+Build: `./build.sh [windows output folder]`. Serve `clock/web/` over HTTP.

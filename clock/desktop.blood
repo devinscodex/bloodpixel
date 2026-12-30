@@ -1,30 +1,24 @@
-namespace px
+namespace clock
 
-extern service Win {
-    fn open(w: u32, h: u32, x: i32, y: i32) -> u32 = "px_open"
-    /// Show the rows `y0..y1`, columns `x0..x1` of the whole-window buffer.
-    fn present(pixels: [u8], x0: u32, y0: u32, x1: u32, y1: u32) = "px_present"
-    /// Sleeps up to `ms`. Returns 0 on time out, else one of the events below.
-    fn wait(ms: u32, zoom: u32, flags: u32, style: [u8]) -> u32 = "px_wait"
+extern service Menu {
     /// Where the menu finds styles and the favorites list.
-    fn paths(presets: [u8], favorites: [u8]) = "px_paths"
+    fn paths(presets: [u8], favorites: [u8]) = "clock_paths"
+    /// Shows the menu; 0 when dismissed.
+    fn menu(window: u64, zoom: u32, flags: u32, style: [u8]) -> u32 = "clock_menu"
     /// The style picked in the menu; returns its length.
-    fn chosen(mut name: [u8]) -> u32 = "px_chosen"
-    fn position(mut x: i32, mut y: i32) = "px_position"
+    fn chosen(mut name: [u8]) -> u32 = "clock_chosen"
     /// Today's date, centred in the rows from `top`.
-    fn date(mut pixels: [u8], w: u32, top: u32) = "px_date"
-    /// Local time in milliseconds past midnight.
-    fn now_ms() -> u32 = "px_now_ms"
-    fn fail() = "px_fail"
+    fn date(mut pixels: [u8], w: u32, top: u32) = "clock_date"
+    fn fail() = "clock_fail"
 }
 
 const QUIT: u32 = 1u32
-const MOVED: u32 = 2u32
 const TOGGLE_SECONDS: u32 = 3u32
 const TOGGLE_DATE: u32 = 4u32
 const STYLE: u32 = 5u32
 /// Plus the zoom percentage.
 const ZOOM: u32 = 1000u32
+const MOVED: u32 = 2u32
 const BAR: u64 = 24u64
 
 struct Settings {
@@ -57,37 +51,53 @@ fn save_settings(dir: str, s: Settings) needs { std.sys.Fs } {
     let _ = (try std.sys.Fs.write_atomic("$dir/clock.ini", bytes.view_of())).ok()
 }
 
-/// The clock: `px [presets-folder]`. Drag to move, right-click for the menu.
+/// The clock: `bpx [presets-folder]`. Drag to move, right-click for the menu.
 pub fn main() needs { std.sys.Env, std.sys.Fs } {
-    provide { Win } {
-        run()
+    provide { bpx.Window } {
+        provide { Menu } {
+            run()
+        }
     }
 }
 
-fn run() needs { std.sys.Env, std.sys.Fs, Win } {
+fn run() needs { std.sys.Env, std.sys.Fs, bpx.Window, Menu } {
     let args = std.os.args()
     let programs = std.sys.Env.var_non_empty("ProgramFiles") ?? "C:/Program Files"
     let presets = if args.len() > 0u64 { args[0u64].clone() } else { "$programs/ClocX/Presets" }
     let home = std.sys.Env.var_non_empty("APPDATA") ?? "."
-    let dir = "$home/px"
+    let dir = "$home/bpx"
+    let _ = (try std.sys.Fs.create_dir(dir)).ok()
+    let log = std.bytes.of_str("$dir/bpx.log")
+    bpx.Window.log_to(log.view_of())
     let s = load_settings("$dir/clock.ini")
     let folder = std.bytes.of_str(presets)
     let liked = std.bytes.of_str("$dir/favorites.txt")
-    Win.paths(folder.view_of(), liked.view_of())
+    Menu.paths(folder.view_of(), liked.view_of())
     let opened = false
+    // A style that does not load is never kept.
+    let good = "arne167"
     // One pass per style, zoom or date change.
     while true {
         let .Some(style) = load_style(presets, s.style) else {
-            Win.fail()
-            return
+            if s.style == good {
+                Menu.fail()
+                return
+            }
+            s.style = good.clone()
+            continue
         }
+        good = s.style.clone()
         let large = style.dial.w.to_f32().max(style.dial.h.to_f32())
         let k = s.zoom.to_f32() / 100.0
         let side = std.num.max(std.num.min((large * k + 0.5).to_u64(), 2048u64), 32u64)
         k = side.to_f32() / large
         let height = side + if s.date { BAR } else { 0u64 }
-        if Win.open(side.to_u32(), height.to_u32(), s.x, s.y) == 0u32 { return }
+        if bpx.Window.open(side.to_u32(), height.to_u32(), s.x, s.y) == 0u32 {
+            Menu.fail()
+            return
+        }
         opened = true
+        save_settings(dir, s)
         let mid = side.to_f32() / 2.0
         let ox = mid - style.dial.w.to_f32() * k / 2.0
         let oy = mid - style.dial.h.to_f32() * k / 2.0
@@ -98,14 +108,15 @@ fn run() needs { std.sys.Env, std.sys.Fs, Win } {
         // `face` is what is on screen.
         let size = side * height * 4u64
         let base: Vec<u8> = std.Vec.filled(size, 0u8)
-        image(mut base, side, style.dial.px.view_of(), style.dial.w, style.dial.h, mid, mid, k, 0.0)
+        bpx.image(mut base, side, style.dial.px.view_of(), style.dial.w, style.dial.h, mid, mid, k, 0.0)
+        solid_disc(mut base, side)
         let still: Vec<u8> = std.Vec.filled(size, 0u8)
         let face: Vec<u8> = std.Vec.filled(size, 0u8)
         let minute = std.u32.MAX
         let second_area = Rect {}
         let event = 0u32
         while event == 0u32 {
-            let ms = Win.now_ms()
+            let ms = bpx.Window.now_ms()
             let second = ms / 1000u32
             let turn = (second % 60u32).to_f32() / 60.0
             let whole = minute != second / 60u32
@@ -116,7 +127,7 @@ fn run() needs { std.sys.Env, std.sys.Fs, Win } {
                 std.Vec.copy_from_slice(mut still, 0u64, base.view_of(), 0u64, size)
                 let _ = draw_hand(mut still, side, style.hour, cx, cy, k, h)
                 let _ = draw_hand(mut still, side, style.minute, cx, cy, k, m)
-                if s.date { Win.date(mut still, side.to_u32(), side.to_u32()) }
+                if s.date { Menu.date(mut still, side.to_u32(), side.to_u32()) }
                 std.Vec.copy_from_slice(mut face, 0u64, still.view_of(), 0u64, size)
             } else {
                 restore(mut face, still.view_of(), side, second_area)
@@ -125,24 +136,44 @@ fn run() needs { std.sys.Env, std.sys.Fs, Win } {
             if s.seconds { drawn = draw_hand(mut face, side, style.second, cx, cy, k, turn) }
             let dirty = if whole { Rect { x0: 0u64, y0: 0u64, x1: side, y1: height } } else { union(second_area, drawn) }
             second_area = drawn
-            if dirty.x1 > dirty.x0 { Win.present(face.view_of(), dirty.x0.to_u32(), dirty.y0.to_u32(), dirty.x1.to_u32(), dirty.y1.to_u32()) }
+            if dirty.x1 > dirty.x0 { bpx.Window.present(face.view_of(), dirty.x0.to_u32(), dirty.y0.to_u32(), dirty.x1.to_u32(), dirty.y1.to_u32()) }
             let period = if s.seconds { 1000u32 } else { 60000u32 }
             let flags = (if s.seconds { 1u32 } else { 0u32 }) + (if s.date { 2u32 } else { 0u32 })
-            let name = std.bytes.of_str(s.style)
-            event = Win.wait(period - ms % period, s.zoom, flags, name.view_of())
+            event = bpx.Window.wait(period - ms % period)
+            if event == bpx.MENU {
+                let name = std.bytes.of_str(s.style)
+                event = Menu.menu(bpx.Window.handle(), s.zoom, flags, name.view_of())
+            } else if event == bpx.CLOSE {
+                event = QUIT
+            } else if event == bpx.MOVED {
+                event = MOVED
+            }
         }
         if event == QUIT { break }
-        Win.position(mut s.x, mut s.y)
+        bpx.Window.position(mut s.x, mut s.y)
         if event == TOGGLE_SECONDS { s.seconds = !s.seconds }
         if event == TOGGLE_DATE { s.date = !s.date }
         if event >= ZOOM { s.zoom = event - ZOOM }
         if event == STYLE {
             let name: Vec<u8> = std.Vec.filled(1024u64, 0u8)
-            let n = Win.chosen(mut name)
+            let n = Menu.chosen(mut name)
             name.truncate(n.to_u64())
             if (try std.bytes.Bytes.from_vec(move name).to_str()).ok() is .Some(picked) { s.style = move picked }
         }
-        save_settings(dir, s)
     }
     if opened { save_settings(dir, s) }
+}
+
+/// Windows passes clicks through fully transparent pixels: give the dial's disc
+/// the faintest alpha so the whole clock can be dragged and right-clicked.
+fn solid_disc(mut out: [u8], side: u64) {
+    let mid = side.to_f32() / 2.0
+    for y in 0..side {
+        let dy = y.to_f32() + 0.5 - mid
+        for x in 0..side {
+            let dx = x.to_f32() + 0.5 - mid
+            let o = (y * side + x) * 4u64 + 3u64
+            if out[o] == 0u8 && dx * dx + dy * dy <= mid * mid { out[o] = 1u8 }
+        }
+    }
 }

@@ -1,4 +1,4 @@
-namespace px
+namespace bpx
 
 test "a disc covers its centre and leaves the corner empty" {
     let v: Vec<u8> = std.Vec.filled(400u64, 0u8)
@@ -14,12 +14,6 @@ test "drawing outside the buffer is clipped" {
     image(mut v, 4u64, src.view_of(), 2u64, 2u64, 100.0, -100.0, 3.0, 1.0)
     image(mut v, 4u64, src.view_of(), 9u64, 9u64, 2.0, 2.0, 1.0, 0.0)
     assert(v[3u64] == 255u8)
-}
-
-test "ini values skip comments and read hexadecimal" {
-    let ini = "; HourColor=1\nHourColor = 0x0000FF ;blue green red\n"
-    assert((ini_number(ini, "HourColor") ?? 0u64) == 255u64)
-    assert(ini_number(ini, "MinuteColor") is .None)
 }
 
 test "a sprite turns about its pivot" {
