@@ -1,0 +1,39 @@
+namespace bpx
+
+// `blood bench bpx`. Sizes match a 440 px face.
+
+const SIDE: u64 = 440u64
+
+pub fn bench_clear(mut b: std.perf.Bencher) -> u64 {
+    let out: Vec<u8> = std.Vec.filled(SIDE * SIDE * 4u64, 0u8)
+    while b.step() {
+        clear(mut out)
+    }
+    out[0u64].to_u64()
+}
+
+pub fn bench_line_diagonal(mut b: std.perf.Bencher) -> u64 {
+    let out: Vec<u8> = std.Vec.filled(SIDE * SIDE * 4u64, 0u8)
+    while b.step() {
+        line(mut out, SIDE, 20.0, 20.0, 420.0, 420.0, 8.0, Color { r: 9u8, g: 9u8, b: 9u8 })
+    }
+    out[0u64].to_u64()
+}
+
+pub fn bench_image_dial(mut b: std.perf.Bencher) -> u64 {
+    let out: Vec<u8> = std.Vec.filled(SIDE * SIDE * 4u64, 0u8)
+    let src: Vec<u8> = std.Vec.filled(314u64 * 314u64 * 4u64, 200u8)
+    while b.step() {
+        image(mut out, SIDE, src.view_of(), 314u64, 314u64, 220.0, 220.0, 1.4, 0.0)
+    }
+    out[0u64].to_u64()
+}
+
+pub fn bench_sprite_hand(mut b: std.perf.Bencher) -> u64 {
+    let out: Vec<u8> = std.Vec.filled(SIDE * SIDE * 4u64, 0u8)
+    let src: Vec<u8> = std.Vec.filled(150u64 * 12u64 * 4u64, 200u8)
+    while b.step() {
+        sprite(mut out, SIDE, src.view_of(), 150u64, 12u64, 20.0, 6.0, 220.0, 220.0, 1.4, 0.7)
+    }
+    out[0u64].to_u64()
+}

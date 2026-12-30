@@ -33,6 +33,8 @@ pub fn line(mut out: [u8], w: u64, x0: f32, y0: f32, x1: f32, y1: f32, width: f3
     let h = out.len() / (w * 4u64)
     let half = width / 2.0
     let pad = half + 1.0
+    let outer = (half + 0.5) * (half + 0.5)
+    let inner = if half > 0.5 { (half - 0.5) * (half - 0.5) } else { -1.0 }
     let vx = x1 - x0
     let vy = y1 - y0
     let len2 = vx * vx + vy * vy
@@ -47,8 +49,9 @@ pub fn line(mut out: [u8], w: u64, x0: f32, y0: f32, x1: f32, y1: f32, width: f3
             let t = if len2 > 0.0 { ((px * vx + py * vy) / len2).max(0.0).min(1.0) } else { 0.0 }
             let dx = px - vx * t
             let dy = py - vy * t
-            let cover = (half + 0.5 - (dx * dx + dy * dy).sqrt()).max(0.0).min(1.0)
-            if cover <= 0.0 { continue }
+            let d2 = dx * dx + dy * dy
+            if d2 >= outer { continue }
+            let cover = if d2 <= inner { 1.0 } else { (half + 0.5 - d2.sqrt()).min(1.0) }
             let a = cover * ink.a.to_f32() / 255.0
             blend(mut out, (y * w + x) * 4u64, ink.r.to_f32() * a, ink.g.to_f32() * a, ink.b.to_f32() * a, a)
         }
@@ -68,45 +71,68 @@ pub fn sprite(mut out: [u8], w: u64, src: [u8], sw: u64, sh: u64, ax: f32, ay: f
     let h = out.len() / (w * 4u64)
     let sin = angle.sin()
     let cos = angle.cos()
-    let reach = k * reach_of(sw, sh, ax, ay) + 1.0
-    let left = clamp_to(cx - reach, w)
-    let right = clamp_to(cx + reach + 1.0, w)
-    let top = clamp_to(cy - reach, h)
-    let bottom = clamp_to(cy + reach + 1.0, h)
+    let area = sprite_bounds(sw, sh, ax, ay, cx, cy, k, angle)
+    // One pixel of margin for the filtered edge.
+    let top = clamp_to(area.top - k - 1.0, h)
+    let bottom = clamp_to(area.bottom + k + 2.0, h)
+    let left = clamp_to(area.left - k - 1.0, w)
+    let right = clamp_to(area.right + k + 2.0, w)
+    let wide = sw.to_f32()
+    let high = sh.to_f32()
     for y in top..bottom {
         let dy = (y.to_f32() + 0.5 - cy) / k
-        for x in left..right {
+        // Only the columns of this row whose samples can touch the source: a
+        // turned, thin image covers little of its bounding box.
+        let x0 = dy * sin + ax - 0.5
+        let y0 = dy * cos + ay - 0.5
+        let across = span(x0, cos / k, -1.0, wide)
+        let down = span(y0, -sin / k, -1.0, high)
+        let from = clamp_to(cx - 0.5 + across.0.max(down.0) - 1.0, w)
+        let to = clamp_to(cx - 0.5 + across.1.min(down.1) + 2.0, w)
+        for x in std.num.max(from, left)..std.num.min(to, right) {
             let dx = (x.to_f32() + 0.5 - cx) / k
-            // Bilinear sample at the source position of this pixel.
-            let sx = dx * cos + dy * sin + ax - 0.5
-            let sy = dy * cos - dx * sin + ay - 0.5
-            if sx <= -1.0 || sy <= -1.0 || sx >= sw.to_f32() || sy >= sh.to_f32() { continue }
-            let col = sx.floor()
-            let row = sy.floor()
-            let tx = sx - col
-            let ty = sy - row
-            let taps: [(f32, f32, f32); 4] = [
-                (col, row, (1.0 - tx) * (1.0 - ty)),
-                (col + 1.0, row, tx * (1.0 - ty)),
-                (col, row + 1.0, (1.0 - tx) * ty),
-                (col + 1.0, row + 1.0, tx * ty),
-            ]
-            let r: f32 = 0.0
-            let g: f32 = 0.0
-            let b: f32 = 0.0
-            let a: f32 = 0.0
-            for (px, py, weight) in taps {
-                if px < 0.0 || py < 0.0 || px >= sw.to_f32() || py >= sh.to_f32() { continue }
-                let i = (py.to_u64() * sw + px.to_u64()) * 4u64
-                let alpha = weight * src[i + 3u64].to_f32() / 255.0
-                r += src[i].to_f32() * alpha
-                g += src[i + 1u64].to_f32() * alpha
-                b += src[i + 2u64].to_f32() * alpha
-                a += alpha
-            }
-            if a > 0.0 { blend(mut out, (y * w + x) * 4u64, r, g, b, a.min(1.0)) }
+            let sx = x0 + dx * cos
+            let sy = y0 - dx * sin
+            if sx <= -1.0 || sy <= -1.0 || sx >= wide || sy >= high { continue }
+            sample(mut out, (y * w + x) * 4u64, src, sw, sh, sx, sy)
         }
     }
+}
+
+/// The offsets `d` for which `start + d * step` lies between `low` and `high`.
+fn span(start: f32, step: f32, low: f32, high: f32) -> (f32, f32) {
+    if step.abs() < 0.000001 { return (-1000000.0, 1000000.0) }
+    let a = (low - start) / step
+    let b = (high - start) / step
+    (a.min(b), a.max(b))
+}
+
+/// Blend the bilinear sample of `src` at (`sx`, `sy`) onto byte offset `o`.
+fn sample(mut out: [u8], o: u64, src: [u8], sw: u64, sh: u64, sx: f32, sy: f32) {
+    let col = sx.floor()
+    let row = sy.floor()
+    let tx = sx - col
+    let ty = sy - row
+    let taps: [(f32, f32, f32); 4] = [
+        (col, row, (1.0 - tx) * (1.0 - ty)),
+        (col + 1.0, row, tx * (1.0 - ty)),
+        (col, row + 1.0, (1.0 - tx) * ty),
+        (col + 1.0, row + 1.0, tx * ty),
+    ]
+    let r: f32 = 0.0
+    let g: f32 = 0.0
+    let b: f32 = 0.0
+    let a: f32 = 0.0
+    for (px, py, weight) in taps {
+        if px < 0.0 || py < 0.0 || px >= sw.to_f32() || py >= sh.to_f32() { continue }
+        let i = (py.to_u64() * sw + px.to_u64()) * 4u64
+        let alpha = weight * src[i + 3u64].to_f32() / 255.0
+        r += src[i].to_f32() * alpha
+        g += src[i + 1u64].to_f32() * alpha
+        b += src[i + 2u64].to_f32() * alpha
+        a += alpha
+    }
+    if a > 0.0 { blend(mut out, o, r, g, b, a.min(1.0)) }
 }
 
 /// Distance from the pivot to the farthest corner, in source pixels.

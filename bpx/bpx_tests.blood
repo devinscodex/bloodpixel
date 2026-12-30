@@ -23,3 +23,21 @@ test "a sprite turns about its pivot" {
     assert(v[(8u64 * 10u64 + 4u64) * 4u64 + 3u64] > 0u8)
     assert(v[(4u64 * 10u64 + 8u64) * 4u64 + 3u64] == 0u8)
 }
+
+// Exact pixel sums, so a faster path cannot change what is drawn.
+test "drawing output is stable" {
+    let v: Vec<u8> = std.Vec.filled(64u64 * 64u64 * 4u64, 0u8)
+    let src: Vec<u8> = std.Vec.filled(20u64 * 6u64 * 4u64, 0u8)
+    for i in 0..src.len() {
+        src[i] = (i * 37u64 % 256u64).to_u8()
+    }
+    line(mut v, 64u64, 3.5, 4.0, 60.0, 41.0, 7.0, Color { r: 200u8, g: 90u8, b: 10u8, a: 180u8 })
+    sprite(mut v, 64u64, src.view_of(), 20u64, 6u64, 2.0, 3.0, 30.0, 30.0, 1.7, 0.6)
+    sprite(mut v, 64u64, src.view_of(), 20u64, 6u64, -4.0, 9.0, 30.0, 30.0, 2.0, 3.9)
+    image(mut v, 64u64, src.view_of(), 20u64, 6u64, 50.0, 12.0, 0.4, 0.0)
+    let sum: u64 = 0u64
+    for i in 0..v.len() {
+        sum = (sum * 31u64 + v[i].to_u64()) % 1000000007u64
+    }
+    std.test.assert_eq("pixel sum", sum, 180840618u64)
+}

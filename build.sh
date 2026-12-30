@@ -12,10 +12,14 @@ win=/mnt/c/Users/$(cd /mnt/c && cmd.exe /c 'echo %USERNAME%' | tr -d '\r')
 editbin=$(ls "/mnt/c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC"/*/bin/Hostx64/x64/editbin.exe | tail -1)
 out=$win/bpx-build
 rm -rf "$out"
-mkdir -p "$out/bpx" "$out/clock" "$1"
+mkdir -p "$out" "$1"
 cp workspace.blood package.lock "$out/"
-cp bpx/*.blood bpx/win.c "$out/bpx/"
-cp clock/*.blood clock/menu.c "$out/clock/"
+# Every package folder, with its Blood and C sources.
+for p in */package.blood; do
+    d=${p%/*}
+    mkdir -p "$out/$d"
+    for f in "$d"/*.blood "$d"/*.c; do [ -e "$f" ] && cp "$f" "$out/$d/"; done
+done
 (cd "$out" && "$win/AppData/Local/Programs/Blood/bin/blood.exe" build clock.main --release -o bloodclock.exe)
 cp "$out/bloodclock.exe" "$1/"
 (cd "$1" && "$editbin" /nologo /SUBSYSTEM:WINDOWS bloodclock.exe)
