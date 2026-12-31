@@ -25,6 +25,10 @@ struct Style {
     hour: Hand
     minute: Hand
     second: Hand
+    /// Whether the face has a numeral-free dial, so the numerals can be chosen.
+    swap: bool
+    /// What to draw on that dial; none when the face is as painted.
+    marks: Option<Marks>
 }
 
 /// Pixel rectangle, right and bottom excluded.
@@ -64,6 +68,10 @@ fn ini_or(ini: str, key: str, other: f32) -> f32 {
 
 fn load_sprite(path: str) -> Option<Sprite> needs { bpx.System } {
     let .Some(bytes) = bpx.read_file(path, 8000000u32) else { return .None }
+    decode_sprite(bytes)
+}
+
+fn decode_sprite(bytes: Vec<u8>) -> Option<Sprite> {
     let .Some(img) = (try image.decode(bytes.view_of(), image.Caps.default())).ok() else { return .None }
     let w = img.w.to_u64()
     let h = img.h.to_u64()
@@ -170,23 +178,43 @@ fn builtin_style() -> Style {
         hour: Hand { ink: bone, length: 104.0, lap: 16.0, width: 12.0, art: .None }
         minute: Hand { ink: bone, length: 160.0, lap: 20.0, width: 8.0, art: .None }
         second: Hand { ink: bpx.Color { r: 208u8, g: 28u8, b: 42u8 }, length: 172.0, lap: 32.0, width: 3.0, art: .None }
+        swap: false
+        marks: .None
     }
 }
 
 /// The name of the built-in face.
 const BUILTIN: str = "Built-in"
 
-fn load_style(dir: str, name: str) -> Option<Style> needs { bpx.System } {
+fn load_style(dir: str, name: str, numerals: u32) -> Option<Style> needs { bpx.System } {
     if name == BUILTIN { return .Some(builtin_style()) }
     let own = bpx.read_text("$dir/$name.ini")
     // default.ini describes the default dial: its cut colour is not for others.
     let ini = if own != "" { own.clone() } else { bpx.read_text("$dir/default.ini") }
-    let dial = match load_sprite("$dir/$name.png") {
+    // The numeral-free dial, when the face has one.
+    let blank = bpx.read_file("$dir/$name.blank", 8000000u32)
+    let swap = blank is .Some(_)
+    let painted = set_named(ini_value(own, "Numerals") ?? "")
+    let set = if numerals == PAINTED { painted } else { numerals }
+    let marks: Option<Marks> = .None
+    let drawn: Option<Sprite> = .None
+    if blank is .Some(bytes) && set != PAINTED {
+        drawn = decode_sprite(bytes)
+        if drawn is .Some(_) && set != NONE {
+            let halo: Option<bpx.Color> = .None
+            if ini_number(own, "NumeralHalo") is .Some(bgr) { halo = .Some(bgr_color(bgr)) }
+            marks = .Some(Marks { set, radius: ini_or(own, "NumeralRadius", 270.0) / 1000.0, ink: bgr_color(ini_number(own, "NumeralColor") ?? 0xC8DCE8u64), halo })
+        }
+    }
+    let dial = match drawn {
         .Some(found) => found
-        .None => {
-            let .Some(found) = load_sprite("$dir/$name.bmp") else { return .None }
-            cut(mut found, ini_number(own, "CutColor") ?? 255u64)
-            found
+        .None => match load_sprite("$dir/$name.png") {
+            .Some(found) => found
+            .None => {
+                let .Some(found) = load_sprite("$dir/$name.bmp") else { return .None }
+                cut(mut found, ini_number(own, "CutColor") ?? 255u64)
+                found
+            }
         }
     }
     dial.ax = ini_or(ini, "CenterX", dial.ax)
@@ -195,7 +223,7 @@ fn load_style(dir: str, name: str) -> Option<Style> needs { bpx.System } {
     let hour = load_hand(dir, ini, "Hour", side * 0.25, 3.0)
     let minute = load_hand(dir, ini, "Minute", side * 0.35, 2.0)
     let second = load_hand(dir, ini, "Second", side * 0.38, 1.0)
-    .Some(Style { dial, hour, minute, second })
+    .Some(Style { dial, hour, minute, second, swap, marks })
 }
 
 /// Draw `hand` at `turn` (from twelve) about (`cx`, `cy`), dial pixels scaled by

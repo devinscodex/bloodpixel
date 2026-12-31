@@ -1,6 +1,7 @@
 // The clock's Windows parts: its menu, style folder and date strip.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <wchar.h>
@@ -9,7 +10,7 @@
 // Shared with the face picker.
 wchar_t presets[MAX_PATH], favorites[MAX_PATH], current[MAX_PATH], chosen[MAX_PATH];
 
-enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, TOGGLE_WEATHER = 11, TOGGLE_LOCK = 12, STARTUP = 13, PLACE = 44, PICK_THEME = 60, RESIZE = 1000 };
+enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, TOGGLE_WEATHER = 11, TOGGLE_LOCK = 12, STARTUP = 13, PLACE = 44, PICK_THEME = 60, NUMERALS = 80, RESIZE = 1000 };
 enum { THEMES = 16 };
 extern wchar_t theme_name[64];
 
@@ -161,6 +162,17 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     AppendMenuW(show, MF_STRING | (flags & 2 ? MF_CHECKED : 0), TOGGLE_DATE, L"Date");
     AppendMenuW(show, MF_STRING | (flags & 8 ? MF_CHECKED : 0), TOGGLE_WEATHER, L"Weather");
     AppendMenuW(show, MF_STRING, PLACE, L"Weather location...");
+    // In the order of the sets in numerals.blood.
+    static const wchar_t *const sets[] = {L"As painted", L"None", L"1-12", L"Roman", L"Runes", L"Cistercian", L"Pentadic", L"Kanji"};
+    HMENU numerals = CreatePopupMenu();
+    int swap = flags & 32, set = swap ? (int)(flags >> 8 & 15) : 0;
+    for (int i = 0; i < 8; i++)
+        AppendMenuW(numerals, MF_STRING | (i == set ? MF_CHECKED : 0) | (i && !swap ? MF_GRAYED : 0), NUMERALS + i, sets[i]);
+    if (!swap) {
+        AppendMenuW(numerals, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(numerals, MF_STRING | MF_GRAYED, 0, L"Part of this face's picture");
+    }
+    AppendMenuW(show, MF_POPUP, (UINT_PTR)numerals, L"Numerals");
     AppendMenuW(options, MF_STRING | (flags & 4 ? MF_CHECKED : 0), TOGGLE_TOP, L"Always on top");
     AppendMenuW(options, MF_STRING | (flags & 16 ? MF_CHECKED : 0), TOGGLE_LOCK, L"Lock position and size");
     AppendMenuW(options, MF_STRING | (starts_with_windows() ? MF_CHECKED : 0), STARTUP, L"Start with Windows");
@@ -211,6 +223,59 @@ void clock_paths(const uint8_t *styles_dir, size_t a, const uint8_t *favorites_f
 uint32_t clock_chosen(uint8_t *out, size_t n) {
     int bytes = WideCharToMultiByte(CP_UTF8, 0, chosen, -1, (char *)out, (int)n, NULL, NULL);
     return bytes > 0 ? (uint32_t)bytes - 1 : 0;
+}
+
+// The 1-12, Roman and kanji numerals (sets 2, 3 and 7 in numerals.blood) in a
+// Windows font at the size shown, white on the clear `w` pixel square `p`, their
+// middles `radius` from (`cx`, `cy`).
+void clock_glyphs(uint8_t *p, size_t n, uint32_t w, uint32_t set, float cx, float cy, float radius) {
+    static const wchar_t *const arabic[] = {L"1", L"2", L"3", L"4", L"5", L"6", L"7", L"8", L"9", L"10", L"11", L"12"};
+    static const wchar_t *const roman[] = {L"I", L"II", L"III", L"IIII", L"V", L"VI", L"VII", L"VIII", L"IX", L"X", L"XI", L"XII"};
+    static const wchar_t *const kanji[] = {L"\x4E00", L"\x4E8C", L"\x4E09", L"\x56DB", L"\x4E94", L"\x516D", L"\x4E03", L"\x516B", L"\x4E5D", L"\x5341", L"\x5341\x4E00", L"\x5341\x4E8C"};
+    if (!w || n < (size_t)w * w * 4) return;
+    const wchar_t *const *text = set == 3 ? roman : set == 7 ? kanji : arabic;
+    const wchar_t *face = set == 3 ? L"Times New Roman" : set == 7 ? L"Yu Gothic" : L"Segoe UI";
+    double em = w * (set == 3 ? 0.086 : set == 7 ? 0.095 : 0.105);
+    BITMAPINFO info = {0};
+    info.bmiHeader.biSize = sizeof info.bmiHeader;
+    info.bmiHeader.biWidth = (LONG)w;
+    info.bmiHeader.biHeight = -(LONG)w;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    uint8_t *mask;
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP b = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&mask, NULL, 0);
+    if (b) {
+        HGDIOBJ old = SelectObject(dc, b);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(255, 255, 255));
+        SetTextAlign(dc, TA_CENTER | TA_BASELINE);
+        for (int hour = 1; hour <= 12; hour++) {
+            const wchar_t *s = text[hour - 1];
+            // Two kanji side by side are smaller, to stay in their place.
+            int size = (int)(em * (set == 7 && hour > 10 ? 0.8 : 1) + 0.5);
+            HFONT font = CreateFontW(-size, 0, 0, 0, set == 2 ? FW_SEMIBOLD : FW_BOLD, 0, 0, 0, DEFAULT_CHARSET,
+                                     OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
+            HGDIOBJ was = SelectObject(dc, font);
+            // The middle of the ink, from a letter of the full height.
+            GLYPHMETRICS m;
+            MAT2 same = {{0, 1}, {0, 0}, {0, 0}, {0, 1}};
+            if (GetGlyphOutlineW(dc, set == 3 ? L'X' : set == 7 ? 0x7530 : L'0', GGO_METRICS, &m, 0, NULL, &same) == GDI_ERROR)
+                m.gmptGlyphOrigin.y = size * 7 / 10, m.gmBlackBoxY = size * 7 / 10;
+            double angle = hour * 3.14159265358979 / 6;
+            double x = cx + sin(angle) * radius, y = cy - cos(angle) * radius;
+            double middle = m.gmptGlyphOrigin.y - m.gmBlackBoxY / 2.0;
+            TextOutW(dc, (int)(x + 0.5), (int)(y + middle + 0.5), s, lstrlenW(s));
+            SelectObject(dc, was);
+            DeleteObject(font);
+        }
+        GdiFlush();
+        for (size_t i = 0; i < (size_t)w * w * 4; i += 4)
+            p[i] = p[i + 1] = p[i + 2] = p[i + 3] = mask[i + 1];
+        SelectObject(dc, old);
+        DeleteObject(b);
+    }
+    DeleteDC(dc);
 }
 
 // The date and weather in the system font, light on a dark strip, from row

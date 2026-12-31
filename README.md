@@ -111,6 +111,8 @@ menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `sty
 
 **Show weather** adds a line under the clock from [wttr.in](https://wttr.in), refreshed every half hour. **Weather location** takes a city or postcode; left empty, the place is guessed from your internet address. Nothing is requested while the line is off.
 
+**Show > Numerals** swaps the face's numerals (none, 1-12, Roman, runes, Cistercian, pentadic, kanji), drawn at the clock's size. It needs a dial without numerals beside the face, `<name>.blank` (a PNG), with `NumeralRadius` (thousandths of the dial), `NumeralColor` and, on a see-through dial, `NumeralHalo` (BGR) in the face's ini; `Numerals=runes` there also draws that set "as painted". `tools/blank_dials.py` makes these for the BloodClock art pack. Other faces keep their painted numerals.
+
 **Choose face...** shows every style with its hands, under Favorites, BloodClock, Classic and All. A face whose ini starts `; Group: Name` gets a tab of its own (up to four). Click one and the clock changes; click its drop (or Ctrl+D) to keep it as a favorite; type to search. It opens beside the clock and previews as you go; Enter keeps the face, Esc goes back.
 
 ## Speed
