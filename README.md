@@ -103,7 +103,7 @@ the web clock.
 Clock: run `bloodclock.exe [styles folder]`, drag to move, right-click for the
 menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `styles.txt` there names another styles folder.
 
-**Start with Windows** adds the clock to your sign-in programs; **Lock position** stops dragging. One clock runs per settings folder: starting it again brings the running one forward.
+**Start with Windows** adds the clock to your sign-in programs; **Lock position and size** stops dragging and wheel resizing. One clock runs per settings folder: starting it again brings the running one forward.
 
 **Theme** recolours the menu, gallery and calendar: Blood, Forest, or a file of five `#RRGGBB` colours in `%APPDATA%/bpx/themes`. **Edit this theme** opens it; save and right-click the clock. Faces go in `%APPDATA%/bpx/styles`; with none there and no ClocX, a built-in face is used.
 
@@ -111,7 +111,7 @@ menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `sty
 
 **Show weather** adds a line under the clock from [wttr.in](https://wttr.in), refreshed every half hour. **Weather location** takes a city or postcode; left empty, the place is guessed from your internet address. Nothing is requested while the line is off.
 
-**Choose face...** shows every style with its hands, under Favorites, BloodClock, Classic and All. A face whose ini starts `; Group: Name` gets a tab of its own (up to four). Click one and the clock changes; click its drop (or Ctrl+D) to keep it as a favorite; type to search.
+**Choose face...** shows every style with its hands, under Favorites, BloodClock, Classic and All. A face whose ini starts `; Group: Name` gets a tab of its own (up to four). Click one and the clock changes; click its drop (or Ctrl+D) to keep it as a favorite; type to search. It opens beside the clock and previews as you go; Enter keeps the face, Esc goes back.
 
 ## Speed
 

@@ -34,7 +34,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CLOSE: event = CLOSE; return 0;
     case WM_APP: event = APP; return 0;
     case WM_APP + 1: event = REDRAW; return 0;
-    case WM_MOUSEWHEEL: event = GET_WHEEL_DELTA_WPARAM(w) > 0 ? WHEEL_UP : WHEEL_DOWN; return 0;
+    case WM_MOUSEWHEEL:
+        if (!locked) event = GET_WHEEL_DELTA_WPARAM(w) > 0 ? WHEEL_UP : WHEEL_DOWN;
+        return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }

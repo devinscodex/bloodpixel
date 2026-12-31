@@ -681,8 +681,9 @@ static DWORD WINAPI ask_place(void *unused) {
 // The alarms as the menu last listed them.
 static Alarm listed[LIMIT];
 
-// Add "Calendar" and "Alarms" to the clock's menu.
-void agenda_menu(HMENU top) {
+// Add "Calendar" and "Alarms" to the clock's menu, and the calendar's setting to
+// its options.
+void agenda_menu(HMENU top, HMENU options) {
     Alarm *a = listed;
     HMENU alarms = CreatePopupMenu();
     AppendMenuW(alarms, MF_STRING, NEW_ALARM, L"New alarm...");
@@ -700,7 +701,7 @@ void agenda_menu(HMENU top) {
     }
     AppendMenuW(top, MF_STRING | (shown ? MF_CHECKED : 0), CALENDAR, L"Calendar");
     AppendMenuW(top, MF_STRING | (shown && whole_year ? MF_CHECKED : 0), WHOLE_YEAR, L"Year calendar");
-    AppendMenuW(top, MF_STRING | (attached ? MF_CHECKED : 0), ATTACH, L"Attach calendar to clock");
+    AppendMenuW(options, MF_STRING | (attached ? MF_CHECKED : 0), ATTACH, L"Attach calendar to clock");
     AppendMenuW(top, MF_POPUP, (UINT_PTR)alarms, L"Alarms");
 }
 

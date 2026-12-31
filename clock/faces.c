@@ -312,6 +312,7 @@ typedef struct {
 static Face *faces;
 static uint32_t *shown_faces, shown_count;  // indices that pass the tab and search
 static int tab, scroll, hover, hover_drop, drag_bar, chosen_at;
+static wchar_t opened_with[MAX_PATH];  // the face Escape goes back to
 static HWND search;
 static HFONT title_font, text_font;
 
@@ -590,6 +591,11 @@ static void key(HWND h, WPARAM k) {
     RECT r;
     GetClientRect(h, &r);
     int page = n * ((r.bottom - scaled(HEADER)) / scaled(CELL_H));
+    if (k == VK_ESCAPE && lstrcmpiW(current, opened_with)) {
+        lstrcpyW(current, opened_with);
+        lstrcpyW(chosen, opened_with);
+        PostMessageW(clock_window, WM_APP, 0, 0);
+    }
     if (k == VK_ESCAPE || k == VK_RETURN) { DestroyWindow(h); return; }
     if (k == 'D' && GetKeyState(VK_CONTROL) < 0) { toggle(h, at); return; }
     if (k == 'F' && GetKeyState(VK_CONTROL) < 0) { SetFocus(search); return; }
@@ -748,18 +754,23 @@ static DWORD WINAPI picker(void *unused) {
     c.hCursor = LoadCursorW(NULL, IDC_ARROW);
     c.lpszClassName = L"bc_faces";
     RegisterClassW(&c);
-    // Near the pointer, inside its screen: four cards wide, three rows tall.
+    // Beside the clock, so the face being tried stays in view: four cards wide,
+    // three rows tall.
+    lstrcpyW(opened_with, current);
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
     RECT r = {0, 0, scaled(CELL_W * 4 + PAD * 3), scaled(HEADER + CELL_H * 3 + PAD)};
     AdjustWindowRectEx(&r, style, FALSE, WS_EX_TOPMOST);
     int w = r.right - r.left, tall = r.bottom - r.top;
-    POINT at;
-    GetCursorPos(&at);
+    RECT face;
+    GetWindowRect(clock_window, &face);
     MONITORINFO screen = {sizeof screen};
-    GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &screen);
+    GetMonitorInfoW(MonitorFromWindow(clock_window, MONITOR_DEFAULTTONEAREST), &screen);
     if (tall > screen.rcWork.bottom - screen.rcWork.top) tall = screen.rcWork.bottom - screen.rcWork.top;
-    if (at.x + w > screen.rcWork.right) at.x = screen.rcWork.right - w;
+    POINT at = {face.right + scaled(8), face.top};
+    if (at.x + w > screen.rcWork.right) at.x = face.left - w - scaled(8);
+    if (at.x < screen.rcWork.left) at.x = screen.rcWork.left;
     if (at.y + tall > screen.rcWork.bottom) at.y = screen.rcWork.bottom - tall;
+    if (at.y < screen.rcWork.top) at.y = screen.rcWork.top;
     HWND h = CreateWindowExW(WS_EX_TOPMOST, c.lpszClassName, L"BloodClock", style, at.x, at.y, w, tall, NULL, NULL, NULL, NULL);
     if (h) {
         blood_frame(h);
@@ -777,10 +788,14 @@ static DWORD WINAPI picker(void *unused) {
         while (IsWindow(h) && GetMessageW(&m, NULL, 0, 0) > 0) {
             // In the search box, these still move about the gallery.
             if (m.message == WM_KEYDOWN && m.hwnd == search) {
-                if (m.wParam == VK_DOWN || m.wParam == VK_UP || m.wParam == VK_RETURN || m.wParam == VK_TAB) {
-                    if (m.wParam != VK_TAB) SetFocus(h);
-                    if (m.wParam != VK_RETURN) key(h, m.wParam);
-                    else if (chosen_at < 0) choose(h, 0);
+                if (m.wParam == VK_DOWN || m.wParam == VK_UP || m.wParam == VK_TAB || (m.wParam == 'D' && GetKeyState(VK_CONTROL) < 0)) {
+                    if (m.wParam != VK_TAB && m.wParam != 'D') SetFocus(h);
+                    key(h, m.wParam);
+                    continue;
+                }
+                if (m.wParam == VK_RETURN) {  // take the match and close
+                    if (chosen_at < 0) choose(h, 0);
+                    DestroyWindow(h);
                     continue;
                 }
                 if (m.wParam == VK_ESCAPE) {
