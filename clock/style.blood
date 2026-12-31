@@ -105,7 +105,32 @@ fn cut(mut s: Sprite, bgr: u64) {
     }
 }
 
+/// The face that needs no files, drawn with bpx.
+fn builtin_style() -> Style {
+    let side = 440u64
+    let px: Vec<u8> = std.Vec.filled(side * side * 4u64, 0u8)
+    let bone = bpx.Color { r: 232u8, g: 220u8, b: 200u8 }
+    bpx.line(mut px, side, 220.0, 220.0, 220.0, 220.0, 432.0, bpx.Color { r: 94u8, g: 10u8, b: 18u8 })
+    bpx.line(mut px, side, 220.0, 220.0, 220.0, 220.0, 396.0, bpx.Color { r: 29u8, g: 13u8, b: 15u8 })
+    for hour in 0..12u64 {
+        let angle = hour.to_f32() / 12.0 * 6.2831855
+        let inner = if hour % 3u64 == 0u64 { 152.0 } else { 170.0 }
+        bpx.line(mut px, side, 220.0 + angle.sin() * inner, 220.0 - angle.cos() * inner, 220.0 + angle.sin() * 184.0, 220.0 - angle.cos() * 184.0, 9.0, bone)
+    }
+    bpx.straighten(mut px)
+    Style {
+        dial: Sprite { w: side, h: side, px, ax: 220.0, ay: 220.0 }
+        hour: Hand { ink: bone, length: 104.0, lap: 16.0, width: 12.0, art: .None }
+        minute: Hand { ink: bone, length: 160.0, lap: 20.0, width: 8.0, art: .None }
+        second: Hand { ink: bpx.Color { r: 208u8, g: 28u8, b: 42u8 }, length: 172.0, lap: 32.0, width: 3.0, art: .None }
+    }
+}
+
+/// The name of the built-in face.
+const BUILTIN: str = "Built-in"
+
 fn load_style(dir: str, name: str) -> Option<Style> needs { bpx.System } {
+    if name == BUILTIN { return .Some(builtin_style()) }
     let own = bpx.read_text("$dir/$name.ini")
     // default.ini describes the default dial: its cut colour is not for others.
     let ini = if own != "" { own.clone() } else { bpx.read_text("$dir/default.ini") }

@@ -18,7 +18,7 @@ cp workspace.blood package.lock "$out/"
 for p in */package.blood; do
     d=${p%/*}
     mkdir -p "$out/$d"
-    for f in "$d"/*.blood "$d"/*.c; do [ -e "$f" ] && cp "$f" "$out/$d/"; done
+    for f in "$d"/*.blood "$d"/*.c "$d"/*.h; do [ -e "$f" ] && cp "$f" "$out/$d/"; done
 done
 (cd "$out" && "$win/AppData/Local/Programs/Blood/bin/blood.exe" build clock.main --release -o bloodclock.exe)
 cp "$out/bloodclock.exe" "$1/"

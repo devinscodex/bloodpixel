@@ -1,13 +1,47 @@
-// The clock's menu in its own colours: every item is drawn here.
+// The theme's colours, set from Blood, and the menu drawn in them.
 #define WIN32_LEAN_AND_MEAN
 #define UNICODE
 #include <windows.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "palette.h"
 
-#define BACK RGB(0x17, 0x0A, 0x0C)
-#define PICK RGB(0x6E, 0x0C, 0x16)
-#define BLOOD RGB(0xD0, 0x1C, 0x2A)
-#define BONE RGB(0xE8, 0xDC, 0xC8)
-#define RULE RGB(0x4A, 0x12, 0x18)
+wchar_t theme_name[64] = L"Blood";
+static uint32_t given[5] = {0x110809, 0x1D0D0F, 0xB3121F, 0xE8DCC8, 0x8F7B72};  // back card accent text muted
+
+static uint32_t mix(uint32_t a, uint32_t b, int percent) {
+    uint32_t out = 0;
+    for (int shift = 0; shift < 24; shift += 8)
+        out |= ((((a >> shift) & 255) * (100 - percent) + ((b >> shift) & 255) * percent) / 100) << shift;
+    return out;
+}
+
+uint32_t shade(int role) {
+    switch (role) {
+    case INK_BACK: return given[0];
+    case INK_CARD: return given[1];
+    case INK_HOVER: return mix(given[1], given[2], 22);
+    case INK_ACCENT: return given[2];
+    case INK_DEEP: return mix(given[2], given[0], 48);
+    case INK_TEXT: return given[3];
+    case INK_MUTED: return given[4];
+    default: return mix(given[4], given[0], 40);  // FAINT
+    }
+}
+
+COLORREF tint(int role) {
+    uint32_t c = shade(role);
+    return RGB((c >> 16) & 255, (c >> 8) & 255, c & 255);
+}
+
+static HBRUSH back;
+
+void clock_theme(uint32_t b, uint32_t card, uint32_t accent, uint32_t text, uint32_t muted, const uint8_t *name, size_t n) {
+    given[0] = b, given[1] = card, given[2] = accent, given[3] = text, given[4] = muted;
+    int chars = n ? MultiByteToWideChar(CP_UTF8, 0, (const char *)name, (int)n, theme_name, 63) : 0;
+    theme_name[chars] = 0;
+    if (back) DeleteObject(back), back = NULL;
+}
 
 enum { ITEMS = 160 };
 
@@ -19,7 +53,6 @@ typedef struct {
 static Item items[ITEMS];
 static int used;
 static HFONT font;
-static HBRUSH back;
 static WNDPROC below;
 
 static int dpi(int v) {
@@ -76,16 +109,16 @@ static LRESULT CALLBACK drawing(HWND h, UINT msg, WPARAM w, LPARAM l) {
         DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)l;
         Item *it = (Item *)d->itemData;
         RECT r = d->rcItem;
-        box(d->hDC, r, (d->itemState & ODS_SELECTED) && !it->separator ? PICK : BACK);
+        box(d->hDC, r, (d->itemState & ODS_SELECTED) && !it->separator ? tint(INK_DEEP) : tint(INK_BACK));
         if (it->separator) {
             RECT line = {r.left + dpi(12), (r.top + r.bottom) / 2, r.right - dpi(12), (r.top + r.bottom) / 2 + 1};
-            box(d->hDC, line, RULE);
+            box(d->hDC, line, tint(INK_DEEP));
             return TRUE;
         }
         HGDIOBJ old = SelectObject(d->hDC, font), brush = SelectObject(d->hDC, GetStockObject(DC_BRUSH)), pen = SelectObject(d->hDC, GetStockObject(NULL_PEN));
-        SetDCBrushColor(d->hDC, BLOOD);
+        SetDCBrushColor(d->hDC, tint(INK_ACCENT));
         SetBkMode(d->hDC, TRANSPARENT);
-        SetTextColor(d->hDC, BONE);
+        SetTextColor(d->hDC, tint(INK_TEXT));
         int mid = (r.top + r.bottom) / 2;
         if (d->itemState & ODS_CHECKED) {  // a drop of blood
             int x = r.left + dpi(17), size = dpi(5);
@@ -96,7 +129,7 @@ static LRESULT CALLBACK drawing(HWND h, UINT msg, WPARAM w, LPARAM l) {
         RECT text = {r.left + dpi(32), r.top, r.right - dpi(20), r.bottom};
         DrawTextW(d->hDC, it->text, -1, &text, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
         if (it->submenu) {
-            SetDCBrushColor(d->hDC, BONE);
+            SetDCBrushColor(d->hDC, tint(INK_TEXT));
             int x = r.right - dpi(14), size = dpi(4);
             POINT point[3] = {{x, mid - size}, {x + size, mid}, {x, mid + size}};
             Polygon(d->hDC, point, 3);
@@ -121,9 +154,9 @@ static void dark_menus(void) {
 
 // Draw `menu` for `owner` until theme_end.
 void theme_begin(HWND owner, HMENU menu) {
-    if (!back) {
+    if (!back) back = CreateSolidBrush(tint(INK_BACK));
+    if (!font) {
         dark_menus();
-        back = CreateSolidBrush(BACK);
         font = CreateFontW(-dpi(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     }
     used = 0;

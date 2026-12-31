@@ -1,0 +1,27 @@
+namespace bpx
+
+// The C interface: the renderer for any language that can call C, and for
+// WebAssembly. Buffers are a pointer and a length in bytes; colours are
+// 0xRRGGBBAA. Drawing calls ignore a buffer that does not fit the width given.
+
+fn ink(rgba: u32) -> Color {
+    Color { r: (rgba / 16777216u32).to_u8(), g: (rgba / 65536u32 % 256u32).to_u8(), b: (rgba / 256u32 % 256u32).to_u8(), a: (rgba % 256u32).to_u8() }
+}
+
+fn fits(out: [u8], w: u32) -> bool { w > 0u32 && out.len() % (w.to_u64() * 4u64) == 0u64 }
+
+/// Make every pixel transparent black.
+@export("bpx_clear") pub fn c_clear(mut out: [u8]) { clear(mut out) }
+
+/// An anti-aliased line with round ends; equal ends give a disc.
+@export("bpx_line") pub fn c_line(mut out: [u8], w: u32, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, rgba: u32) {
+    if fits(out, w) { line(mut out, w.to_u64(), x0, y0, x1, y1, width, ink(rgba)) }
+}
+
+/// A straight-alpha RGBA image with its pivot (`ax`, `ay`) on (`cx`, `cy`),
+/// scaled by `k` and turned `angle` radians clockwise.
+@export("bpx_sprite") pub fn c_sprite(mut out: [u8], w: u32, src: [u8], sw: u32, sh: u32, ax: f32, ay: f32, cx: f32, cy: f32, k: f32, angle: f32) {
+    if fits(out, w) { sprite(mut out, w.to_u64(), src, sw.to_u64(), sh.to_u64(), ax, ay, cx, cy, k, angle) }
+}
+
+@export("bpx_straighten") pub fn c_straighten(mut out: [u8]) { straighten(mut out) }

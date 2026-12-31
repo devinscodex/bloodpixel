@@ -41,3 +41,31 @@ test "drawing output is stable" {
     }
     std.test.assert_eq("pixel sum", sum, 180840618u64)
 }
+
+// The row limits must not drop a pixel: compare with testing every pixel.
+test "line matches the every-pixel rule" {
+    let ends: [(f32, f32, f32, f32, f32); 9] = [
+        (2.0, 3.0, 60.0, 58.0, 8.0), (60.0, 3.0, 2.0, 58.0, 1.0), (4.0, 30.0, 61.0, 30.0, 5.0),
+        (30.0, 2.0, 30.0, 62.0, 5.0), (32.0, 32.0, 32.0, 32.0, 40.0), (-20.0, -5.0, 90.0, 20.0, 9.0),
+        (1.0, 1.0, 63.0, 2.5, 0.4), (10.5, 63.0, 11.0, 1.0, 3.0), (70.0, 70.0, 90.0, 90.0, 4.0),
+    ]
+    for (x0, y0, x1, y1, width) in ends {
+        let out: Vec<u8> = std.Vec.filled(64u64 * 64u64 * 4u64, 0u8)
+        line(mut out, 64u64, x0, y0, x1, y1, width, Color { r: 255u8, g: 255u8, b: 255u8 })
+        let vx = x1 - x0
+        let vy = y1 - y0
+        let len2 = vx * vx + vy * vy
+        let edge = width / 2.0 + 0.5
+        for y in 0..64u64 {
+            for x in 0..64u64 {
+                let px = x.to_f32() + 0.5 - x0
+                let py = y.to_f32() + 0.5 - y0
+                let t = if len2 > 0.0 { ((px * vx + py * vy) / len2).max(0.0).min(1.0) } else { 0.0 }
+                let dx = px - vx * t
+                let dy = py - vy * t
+                // Pixels with more than a whisper of cover must be drawn.
+                if (dx * dx + dy * dy).sqrt() < edge - 0.01 { assert out[(y * 64u64 + x) * 4u64 + 3u64] > 0u8 }
+            }
+        }
+    }
+}

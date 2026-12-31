@@ -10,6 +10,10 @@ extern service Menu {
     /// Today's date, centred in the rows from `top`.
     fn date(mut pixels: [u8], w: u32, top: u32) = "clock_date"
     fn fail() = "clock_fail"
+    /// The colours of the menu, gallery and calendar, and the theme they are.
+    fn theme(back: u32, card: u32, accent: u32, text: u32, muted: u32, name: [u8]) = "clock_theme"
+    /// Whether the folder holds any face.
+    fn has_faces(dir: [u8]) -> u32 = "clock_has_faces"
     /// The name of the style at `index`; returns its length, 0 past the last.
     fn style_at(index: u32, mut name: [u8]) -> u32 = "clock_style_at"
 }
@@ -19,6 +23,7 @@ const TOGGLE_SECONDS: u32 = 3u32
 const TOGGLE_DATE: u32 = 4u32
 const STYLE: u32 = 5u32
 const TOGGLE_TOP: u32 = 6u32
+const THEME: u32 = 9u32
 /// Plus the clock's size in pixels.
 const SIZE: u32 = 1000u32
 const MOVED: u32 = 2u32
@@ -26,6 +31,7 @@ const BAR: u64 = 24u64
 
 struct Settings {
     style: str
+    theme: str
     /// The clock's width in pixels, whatever the face; 0 until first known.
     size: u32
     /// The old setting, a percentage of the dial's own size.
@@ -42,6 +48,7 @@ fn load_settings(path: str) -> Settings needs { bpx.System } {
     let zoom = ini_number(text, "zoom") ?? 140u64
     Settings {
         style: ini_value(text, "style") ?? "arne167"
+        theme: ini_value(text, "theme") ?? "Blood"
         size: std.num.min(ini_number(text, "size") ?? 0u64, 1200u64).to_u32()
         zoom: std.num.max(std.num.min(zoom, 400u64), 25u64).to_u32()
         seconds: (ini_number(text, "seconds") ?? 1u64) != 0u64
@@ -54,7 +61,7 @@ fn load_settings(path: str) -> Settings needs { bpx.System } {
 }
 
 fn save_settings(dir: str, s: Settings) needs { bpx.System } {
-    let text = "style=${s.style}\nsize=${s.size}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\ntop=${if s.top { 1u32 } else { 0u32 }}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
+    let text = "style=${s.style}\ntheme=${s.theme}\nsize=${s.size}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\ntop=${if s.top { 1u32 } else { 0u32 }}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
     let bytes = std.bytes.of_str(text)
     let path = std.bytes.of_str("$dir/clock.ini")
     bpx.System.file_write(path.view_of(), bytes.view_of())
@@ -77,7 +84,11 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
     let dir = "$home/bpx"
     // `styles.txt` names another styles folder; the command line beats both.
     let named = bpx.read_text("$dir/styles.txt")
-    let presets = bpx.arg(1u32) ?? (if named.trim().len() > 0u64 { named.trim() } else { "$programs/ClocX/Presets" })
+    // Faces of our own, else the ones ClocX installed.
+    let mine = "$dir/styles"
+    let mine_bytes = std.bytes.of_str(mine)
+    let found = if Menu.has_faces(mine_bytes.view_of()) != 0u32 { mine } else { "$programs/ClocX/Presets" }
+    let presets = bpx.arg(1u32) ?? (if named.trim().len() > 0u64 { named.trim() } else { found })
     let dir_name = std.bytes.of_str(dir)
     bpx.System.make_dir(dir_name.view_of())
     let log = std.bytes.of_str("$dir/bpx.log")
@@ -98,18 +109,16 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
                 s.style = good.clone()
                 continue
             }
-            // Neither is there (styles get renamed): take any that loads.
+            // Neither is there (styles get renamed): take any that loads, else
+            // the built-in face.
             let name: Vec<u8> = std.Vec.filled(1024u64, 0u8)
             let n = Menu.style_at(tried, mut name)
             name.truncate(n.to_u64())
             tried += 1u32
-            if n > 0u32 && (try std.bytes.Bytes.from_vec(move name).to_str()).ok() is .Some(other) {
-                s.style = move other
-                good = s.style.clone()
-                continue
-            }
-            Menu.fail()
-            return
+            s.style = BUILTIN
+            if n > 0u32 && (try std.bytes.Bytes.from_vec(move name).to_str()).ok() is .Some(other) { s.style = move other }
+            good = s.style.clone()
+            continue
         }
         good = s.style.clone()
         let large = style.dial.w.to_f32().max(style.dial.h.to_f32())
@@ -130,6 +139,7 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
             return
         }
         opened = true
+        apply_theme(dir, s.theme)
         bpx.Window.topmost(if s.top { 1u32 } else { 0u32 })
         save_settings(dir, s)
         let mid = side.to_f32() / 2.0
@@ -175,6 +185,7 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
             let flags = (if s.seconds { 1u32 } else { 0u32 }) + (if s.date { 2u32 } else { 0u32 }) + (if s.top { 4u32 } else { 0u32 })
             event = bpx.Window.wait(period - ms % period)
             if event == bpx.MENU {
+                apply_theme(dir, s.theme)  // picks up edits to the file
                 let name = std.bytes.of_str(s.style)
                 event = Menu.menu(bpx.Window.handle(), s.size, flags, name.view_of())
             } else if event == bpx.CLOSE {
@@ -195,6 +206,12 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
         if event == TOGGLE_DATE { s.date = !s.date }
         if event == TOGGLE_TOP { s.top = !s.top }
         if event >= SIZE { s.size = event - SIZE }
+        if event == THEME {
+            let name: Vec<u8> = std.Vec.filled(256u64, 0u8)
+            let n = Menu.chosen(mut name)
+            name.truncate(n.to_u64())
+            if (try std.bytes.Bytes.from_vec(move name).to_str()).ok() is .Some(picked) { s.theme = move picked }
+        }
         if event == STYLE {
             let name: Vec<u8> = std.Vec.filled(1024u64, 0u8)
             let n = Menu.chosen(mut name)
@@ -203,6 +220,12 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
         }
     }
     if opened { save_settings(dir, s) }
+}
+
+fn apply_theme(dir: str, name: str) needs { bpx.System, Menu } {
+    let t = load_theme(dir, name)
+    let bytes = std.bytes.of_str(name)
+    Menu.theme(t.back, t.card, t.accent, t.text, t.muted, bytes.view_of())
 }
 
 /// Windows passes clicks through fully transparent pixels: give the dial's disc

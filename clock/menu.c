@@ -4,11 +4,15 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <wchar.h>
+#include "palette.h"
 
 // Shared with the face picker.
 wchar_t presets[MAX_PATH], favorites[MAX_PATH], current[MAX_PATH], chosen[MAX_PATH];
 
-enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, RESIZE = 1000 };
+enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, PICK_THEME = 60, RESIZE = 1000 };
+enum { THEMES = 16 };
+extern wchar_t theme_name[64];
+
 
 void agenda_init(const wchar_t *beside);
 void agenda_menu(HMENU top);
@@ -20,6 +24,70 @@ void theme_end(HWND owner);
 static void wide(wchar_t *out, const uint8_t *text, size_t n) {
     int chars = n ? MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)n, out, MAX_PATH - 1) : 0;
     out[chars] = 0;
+}
+
+// The themes folder, beside the favorites file.
+static void theme_folder(wchar_t out[MAX_PATH]) {
+    lstrcpynW(out, favorites, MAX_PATH - 80);
+    wchar_t *slash = wcsrchr(out, L'/');
+    if (slash) slash[1] = 0;
+    lstrcatW(out, L"themes");
+}
+
+// Blood, Forest and each file in the folder; returns how many.
+static int list_themes(wchar_t names[THEMES][64]) {
+    lstrcpyW(names[0], L"Blood");
+    lstrcpyW(names[1], L"Forest");
+    int n = 2;
+    wchar_t pattern[MAX_PATH];
+    theme_folder(pattern);
+    lstrcatW(pattern, L"/*.theme");
+    WIN32_FIND_DATAW f;
+    HANDLE find = FindFirstFileW(pattern, &f);
+    if (find == INVALID_HANDLE_VALUE) return n;
+    do {
+        wchar_t *dot = wcsrchr(f.cFileName, L'.');
+        if (dot) *dot = 0;
+        if (n < THEMES && lstrlenW(f.cFileName) < 64 && lstrcmpiW(f.cFileName, L"Blood") && lstrcmpiW(f.cFileName, L"Forest"))
+            lstrcpyW(names[n++], f.cFileName);
+    } while (FindNextFileW(find, &f));
+    FindClose(find);
+    return n;
+}
+
+// Open the current theme's file in Notepad, writing it first if need be. The
+// colours are read again whenever the menu opens.
+static void edit_theme(void) {
+    wchar_t file[MAX_PATH], command[MAX_PATH + 16];
+    theme_folder(file);
+    CreateDirectoryW(file, NULL);
+    wsprintfW(file + lstrlenW(file), L"/%s.theme", theme_name);
+    HANDLE f = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        char text[256];
+        int len = wsprintfA(text, "; Colours as #RRGGBB. Save, then right-click the clock.\r\n"
+                            "back=#%06X\r\ncard=#%06X\r\naccent=#%06X\r\ntext=#%06X\r\nmuted=#%06X\r\n",
+                            shade(INK_BACK), shade(INK_CARD), shade(INK_ACCENT), shade(INK_TEXT), shade(INK_MUTED));
+        DWORD put;
+        WriteFile(f, text, (DWORD)len, &put, NULL);
+        CloseHandle(f);
+    }
+    wsprintfW(command, L"notepad.exe \"%s\"", file);
+    STARTUPINFOW start = {sizeof start};
+    PROCESS_INFORMATION process;
+    if (CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process))
+        CloseHandle(process.hThread), CloseHandle(process.hProcess);
+}
+
+uint32_t clock_has_faces(const uint8_t *folder, size_t n) {
+    wchar_t pattern[MAX_PATH + 8];
+    wide(pattern, folder, n);
+    lstrcatW(pattern, L"/*.png");
+    WIN32_FIND_DATAW f;
+    HANDLE find = FindFirstFileW(pattern, &f);
+    if (find == INVALID_HANDLE_VALUE) return 0;
+    FindClose(find);
+    return 1;
 }
 
 uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t *name, size_t n) {
@@ -37,6 +105,14 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     AppendMenuW(sizes, MF_STRING | MF_GRAYED, 0, L"Or scroll over the clock");
     AppendMenuW(top, MF_STRING, FACES, L"Choose face...");
     AppendMenuW(top, MF_POPUP, (UINT_PTR)sizes, L"Size");
+    static wchar_t themes[THEMES][64];
+    int themed = list_themes(themes);
+    HMENU looks = CreatePopupMenu();
+    for (int i = 0; i < themed; i++) AppendMenuW(looks, MF_STRING | (lstrcmpiW(themes[i], theme_name) ? 0 : MF_CHECKED), PICK_THEME + i, themes[i]);
+    AppendMenuW(looks, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(looks, MF_STRING, EDIT_THEME, L"Edit this theme...");
+    AppendMenuW(looks, MF_STRING, FOLDER, L"Open clock folder");
+    AppendMenuW(top, MF_POPUP, (UINT_PTR)looks, L"Theme");
     AppendMenuW(top, MF_STRING | (flags & 1 ? MF_CHECKED : 0), TOGGLE_SECONDS, L"Show seconds");
     AppendMenuW(top, MF_STRING | (flags & 2 ? MF_CHECKED : 0), TOGGLE_DATE, L"Show date");
     AppendMenuW(top, MF_STRING | (flags & 4 ? MF_CHECKED : 0), TOGGLE_TOP, L"Always on top");
@@ -52,7 +128,24 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     theme_end(h);
     DestroyMenu(top);
     if (choice == FACES) faces_open(h);
-    else if (!agenda_choose(choice)) result = choice;
+    else if (choice == EDIT_THEME) edit_theme();
+    else if (choice == FOLDER) {
+        wchar_t command[MAX_PATH + 32];
+        theme_folder(command);
+        wchar_t *end = wcsrchr(command, L'/');
+        if (end) *end = 0;
+        for (wchar_t *c = command; *c; c++)
+            if (*c == L'/') *c = L'\\';
+        wchar_t line[MAX_PATH + 48];
+        wsprintfW(line, L"explorer.exe \"%s\"", command);
+        STARTUPINFOW start = {sizeof start};
+        PROCESS_INFORMATION process;
+        if (CreateProcessW(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process))
+            CloseHandle(process.hThread), CloseHandle(process.hProcess);
+    } else if (choice >= PICK_THEME && choice < PICK_THEME + THEMES) {
+        lstrcpyW(chosen, themes[choice - PICK_THEME]);
+        result = THEME;
+    } else if (!agenda_choose(choice)) result = choice;
     return result;
 }
 

@@ -42,9 +42,16 @@ pub fn line(mut out: [u8], w: u64, x0: f32, y0: f32, x1: f32, y1: f32, width: f3
     let right = clamp_to(x0.max(x1) + pad + 1.0, w)
     let top = clamp_to(y0.min(y1) - pad, h)
     let bottom = clamp_to(y0.max(y1) + pad + 1.0, h)
+    // How far px * vy - py * vx may stray from zero and still touch the line.
+    let reach = (half + 0.5) * len2.sqrt()
     for y in top..bottom {
         let py = y.to_f32() + 0.5 - y0
-        for x in left..right {
+        // Only the columns of this row that lie near the line: a long diagonal
+        // covers little of its bounding box.
+        let near = span(-py * vx, vy, -reach, reach)
+        let from = if len2 > 0.0 { std.num.max(clamp_to(x0 - 0.5 + near.0 - 1.0, w), left) } else { left }
+        let to = if len2 > 0.0 { std.num.min(clamp_to(x0 - 0.5 + near.1 + 2.0, w), right) } else { right }
+        for x in from..to {
             let px = x.to_f32() + 0.5 - x0
             let t = if len2 > 0.0 { ((px * vx + py * vy) / len2).max(0.0).min(1.0) } else { 0.0 }
             let dx = px - vx * t
@@ -161,4 +168,17 @@ pub fn sprite_bounds(sw: u64, sh: u64, ax: f32, ay: f32, cx: f32, cy: f32, k: f3
         area = Bounds { left: area.left.min(x), top: area.top.min(y), right: area.right.max(x), bottom: area.bottom.max(y) }
     }
     area
+}
+
+/// Premultiplied to straight alpha, in place: what `image`, ImageData and most
+/// image files take.
+pub fn straighten(mut out: [u8]) {
+    for p in 0..out.len() / 4u64 {
+        let o = p * 4u64
+        let a = out[o + 3u64].to_u32()
+        if a == 0u32 || a == 255u32 { continue }
+        for c in 0..3u64 {
+            out[o + c] = std.num.min(out[o + c].to_u32() * 255u32 / a, 255u32).to_u8()
+        }
+    }
 }

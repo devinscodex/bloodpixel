@@ -1,0 +1,58 @@
+namespace box
+
+// bpx.line as first written, testing every pixel of the bounding box: the
+// kernel the C, Rust, assembly and Python ports mirror.
+
+@derive(Copy) struct Color {
+    r: u8
+    g: u8
+    b: u8
+    a: u8
+}
+
+
+/// Source-over of a premultiplied colour (0..255) at byte offset `o`.
+fn blend(mut out: [u8], o: u64, r: f32, g: f32, b: f32, a: f32) {
+    let keep = 1.0 - a
+    out[o] = (r + out[o].to_f32() * keep + 0.5).min(255.0).to_u8()
+    out[o + 1u64] = (g + out[o + 1u64].to_f32() * keep + 0.5).min(255.0).to_u8()
+    out[o + 2u64] = (b + out[o + 2u64].to_f32() * keep + 0.5).min(255.0).to_u8()
+    out[o + 3u64] = (a * 255.0 + out[o + 3u64].to_f32() * keep + 0.5).min(255.0).to_u8()
+}
+
+fn clamp_to(v: f32, limit: u64) -> u64 { v.max(0.0).min(limit.to_f32()).to_u64() }
+
+fn line(mut out: [u8], w: u64, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: Color) {
+    if w == 0u64 { return }
+    let h = out.len() / (w * 4u64)
+    let half = width / 2.0
+    let pad = half + 1.0
+    let outer = (half + 0.5) * (half + 0.5)
+    let inner = if half > 0.5 { (half - 0.5) * (half - 0.5) } else { -1.0 }
+    let vx = x1 - x0
+    let vy = y1 - y0
+    let len2 = vx * vx + vy * vy
+    let left = clamp_to(x0.min(x1) - pad, w)
+    let right = clamp_to(x0.max(x1) + pad + 1.0, w)
+    let top = clamp_to(y0.min(y1) - pad, h)
+    let bottom = clamp_to(y0.max(y1) + pad + 1.0, h)
+    for y in top..bottom {
+        let py = y.to_f32() + 0.5 - y0
+        for x in left..right {
+            let px = x.to_f32() + 0.5 - x0
+            let t = if len2 > 0.0 { ((px * vx + py * vy) / len2).max(0.0).min(1.0) } else { 0.0 }
+            let dx = px - vx * t
+            let dy = py - vy * t
+            let d2 = dx * dx + dy * dy
+            if d2 >= outer { continue }
+            let cover = if d2 <= inner { 1.0 } else { (half + 0.5 - d2.sqrt()).min(1.0) }
+            let a = cover * ink.a.to_f32() / 255.0
+            blend(mut out, (y * w + x) * 4u64, ink.r.to_f32() * a, ink.g.to_f32() * a, ink.b.to_f32() * a, a)
+        }
+    }
+}
+
+@export("box_line") pub fn box_line(mut out: [u8], w: u32, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, rgba: u32) {
+    let ink = Color { r: (rgba / 16777216u32).to_u8(), g: (rgba / 65536u32 % 256u32).to_u8(), b: (rgba / 256u32 % 256u32).to_u8(), a: (rgba % 256u32).to_u8() }
+    line(mut out, w.to_u64(), x0, y0, x1, y1, width, ink)
+}

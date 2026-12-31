@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <wchar.h>
+#include "palette.h"
 
 enum { CALENDAR = 40, NEW_ALARM = 41, ATTACH = 42, WHOLE_YEAR = 43, DELETE_ALARM = 50000, LIMIT = 64, TEXT = 128 };
 enum { DATE_ID = 100, TIME_ID, DAILY_ID, MESSAGE_ID };
@@ -56,9 +57,26 @@ static int load(Alarm *a) {
     return n;
 }
 
+// Lines of the file that are not alarms: notes, or a slip to be fixed by hand.
+static wchar_t others[16][TEXT + 40];
+
+static int keep_others(void) {
+    FILE *file = _wfopen(path, L"r, ccs=UTF-8");
+    if (!file) return 0;
+    int n = 0, a, b, c, d, e;
+    while (n < 16 && fgetws(others[n], TEXT + 40, file)) {
+        others[n][wcscspn(others[n], L"\r\n")] = 0;
+        if (others[n][0] && swscanf(others[n], L"once %d-%d-%d %d:%d", &a, &b, &c, &d, &e) != 5 && swscanf(others[n], L"daily %d:%d", &a, &b) != 2) n++;
+    }
+    fclose(file);
+    return n;
+}
+
 static void save(const Alarm *a, int n) {
+    int notes = keep_others();
     FILE *file = _wfopen(path, L"w, ccs=UTF-8");
     if (!file) return;
+    for (int i = 0; i < notes; i++) fwprintf(file, L"%ls\n", others[i]);
     for (int i = 0; i < n; i++)
         if (a[i].daily) fwprintf(file, L"daily %02d:%02d %ls\n", a[i].hour, a[i].minute, a[i].text);
         else fwprintf(file, L"once %04d-%02d-%02d %02d:%02d %ls\n", a[i].year, a[i].month, a[i].day, a[i].hour, a[i].minute, a[i].text);
@@ -332,12 +350,12 @@ static void paint_calendar(HWND h, HDC screen) {
     HBRUSH brush = SelectObject(dc, GetStockObject(DC_BRUSH));
     HPEN pen = SelectObject(dc, GetStockObject(DC_PEN));
     SetBkMode(dc, TRANSPARENT);
-    SetDCBrushColor(dc, RGB(0x14, 0x09, 0x0A));
-    SetDCPenColor(dc, RGB(0x8A, 0x0E, 0x1A));
+    SetDCBrushColor(dc, tint(INK_BACK));
+    SetDCPenColor(dc, tint(INK_DEEP));
     RoundRect(dc, 0, 0, client.right, client.bottom, scaled(22), scaled(22));
     // A blood-red head with drops running off it.
-    SetDCBrushColor(dc, RGB(0x6E, 0x0A, 0x14));
-    SetDCPenColor(dc, RGB(0x6E, 0x0A, 0x14));
+    SetDCBrushColor(dc, tint(INK_DEEP));
+    SetDCPenColor(dc, tint(INK_DEEP));
     RoundRect(dc, 1, 1, client.right - 1, scaled(HEAD), scaled(20), scaled(20));
     Rectangle(dc, 1, scaled(HEAD) / 2, client.right - 1, scaled(HEAD));
     static const int drip[][3] = {{9, 5, 9}, {23, 3, 5}, {41, 6, 13}, {58, 3, 4}, {77, 5, 10}, {91, 3, 7}};
@@ -352,7 +370,7 @@ static void paint_calendar(HWND h, HDC screen) {
     SYSTEMTIME shown_month = {(WORD)year, (WORD)month, 0, 1};
     if (whole_year) wsprintfW(text, L"%d", year);
     else GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &shown_month, L"MMMM yyyy", text, 64, NULL);
-    COLORREF bone = RGB(0xF2, 0xE6, 0xD2);
+    COLORREF bone = tint(INK_TEXT);
     put(dc, text, 0, 0, width, scaled(HEAD), bone);
     static const wchar_t *const arrows[] = {L"\x00AB", L"\x2039", L"\x203A", L"\x00BB"};
     for (int i = 0; i < 4; i++) put(dc, arrows[i], arrow_x(i, width), 0, scaled(26), scaled(HEAD) - scaled(3), bone);
@@ -368,7 +386,7 @@ static void paint_calendar(HWND h, HDC screen) {
     SelectObject(dc, plain);
     static const wchar_t *const day[] = {L"Su", L"Mo", L"Tu", L"We", L"Th", L"Fr", L"Sa"};
     int top = scaled(HEAD + 8);
-    for (int i = 0; i < 7; i++) put(dc, day[i], left + i * cell, top, cell, scaled(DAYS), RGB(0xC8, 0x3A, 0x44));
+    for (int i = 0; i < 7; i++) put(dc, day[i], left + i * cell, top, cell, scaled(DAYS), tint(INK_ACCENT));
     top += scaled(DAYS);
     int start = weekday(year, month, 1), length = days_in(year, month);
     int before = days_in(month == 1 ? year - 1 : year, month == 1 ? 12 : month - 1);
@@ -378,17 +396,17 @@ static void paint_calendar(HWND h, HDC screen) {
         int is_today = mine && d == now.wDay && month == now.wMonth && year == now.wYear;
         if (is_today) {  // today sits on a drop of blood
             int cx = x + cell / 2, cy = y + cell / 2 + cell / 14, r = cell * 9 / 20;
-            SetDCBrushColor(dc, RGB(0xC4, 0x14, 0x22));
-            SetDCPenColor(dc, RGB(0xC4, 0x14, 0x22));
+            SetDCBrushColor(dc, tint(INK_ACCENT));
+            SetDCPenColor(dc, tint(INK_ACCENT));
             POINT tip[3] = {{cx, cy - r * 8 / 5}, {cx + r * 4 / 5, cy - r / 2}, {cx - r * 4 / 5, cy - r / 2}};
             Polygon(dc, tip, 3);
             Ellipse(dc, cx - r, cy - r, cx + r + 1, cy + r + 1);
         }
         wsprintfW(text, L"%d", d < 1 ? before + d : d > length ? d - length : d);
-        put(dc, text, x, y + (is_today ? cell / 14 : 0), cell, cell, is_today ? RGB(255, 255, 255) : mine ? RGB(0xE8, 0xDC, 0xC8) : RGB(0x60, 0x44, 0x40));
+        put(dc, text, x, y + (is_today ? cell / 14 : 0), cell, cell, is_today ? RGB(255, 255, 255) : mine ? tint(INK_TEXT) : tint(INK_FAINT));
     }
 done:
-    if (!attached) put(dc, L"\x00D7", width - scaled(26), client.bottom - scaled(22), scaled(20), scaled(18), RGB(0x8F, 0x7B, 0x72));
+    if (!attached) put(dc, L"\x00D7", width - scaled(26), client.bottom - scaled(22), scaled(20), scaled(18), tint(INK_MUTED));
     BitBlt(screen, 0, 0, client.right, client.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, first);
     DeleteObject(serif);
@@ -418,7 +436,7 @@ static void paint_year(HDC dc, HFONT serif, HFONT tiny, const SYSTEMTIME *now) {
         GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &first, L"MMMM", text, 64, NULL);
         SelectObject(dc, serif);
         int this_month = m + 1 == now->wMonth && year == now->wYear;
-        put(dc, text, r.left, r.top, r.right - r.left, scaled(22), this_month ? RGB(0xF0, 0x3A, 0x46) : RGB(0xC8, 0x3A, 0x44));
+        put(dc, text, r.left, r.top, r.right - r.left, scaled(22), this_month ? tint(INK_TEXT) : tint(INK_ACCENT));
         SelectObject(dc, tiny);
         int cell = scaled(20), tall = scaled(18), left = r.left + (r.right - r.left - cell * 7) / 2;
         int start = weekday(year, m + 1, 1), length = days_in(year, m + 1);
@@ -426,12 +444,12 @@ static void paint_year(HDC dc, HFONT serif, HFONT tiny, const SYSTEMTIME *now) {
             int i = start + d - 1, x = left + i % 7 * cell, y = r.top + scaled(24) + i / 7 * tall;
             int is_today = this_month && d == now->wDay;
             if (is_today) {
-                SetDCBrushColor(dc, RGB(0xC4, 0x14, 0x22));
-                SetDCPenColor(dc, RGB(0xC4, 0x14, 0x22));
+                SetDCBrushColor(dc, tint(INK_ACCENT));
+                SetDCPenColor(dc, tint(INK_ACCENT));
                 Ellipse(dc, x + 1, y, x + cell, y + tall + 1);
             }
             wsprintfW(text, L"%d", d);
-            put(dc, text, x, y, cell, tall, is_today ? RGB(255, 255, 255) : i % 7 == 0 || i % 7 == 6 ? RGB(0x9C, 0x84, 0x7A) : RGB(0xE8, 0xDC, 0xC8));
+            put(dc, text, x, y, cell, tall, is_today ? RGB(255, 255, 255) : i % 7 == 0 || i % 7 == 6 ? tint(INK_MUTED) : tint(INK_TEXT));
         }
     }
 }
@@ -620,9 +638,12 @@ static DWORD WINAPI new_alarm(void *unused) {
     return 0;
 }
 
+// The alarms as the menu last listed them.
+static Alarm listed[LIMIT];
+
 // Add "Calendar" and "Alarms" to the clock's menu.
 void agenda_menu(HMENU top) {
-    static Alarm a[LIMIT];
+    Alarm *a = listed;
     HMENU alarms = CreatePopupMenu();
     AppendMenuW(alarms, MF_STRING, NEW_ALARM, L"New alarm...");
     AcquireSRWLockShared(&lock);
@@ -665,7 +686,10 @@ int agenda_choose(uint32_t choice) {
     } else if (choice >= DELETE_ALARM && choice < DELETE_ALARM + LIMIT) {
         static Alarm a[LIMIT];
         AcquireSRWLockExclusive(&lock);
-        int n = load(a), i = (int)(choice - DELETE_ALARM);
+        // By content: one may have rung, and gone, while the menu was open.
+        Alarm *want = &listed[choice - DELETE_ALARM];
+        int n = load(a), i = 0;
+        while (i < n && memcmp(&a[i], want, sizeof *want)) i++;
         if (i < n) {
             memmove(a + i, a + i + 1, (size_t)(n - i - 1) * sizeof *a);
             save(a, n - 1);

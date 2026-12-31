@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>bpx line in the browser</title>
+<pre id="out">running</pre>
+<script type="module">
+// The same line drawn by Canvas 2D and by bpx as WebAssembly. Canvas smooths
+// edges its own way, so only the time is compared. __WASM__ is the module in
+// base64 (run-web.sh fills it in; browsers will not fetch it from a file).
+const W = 440, CALLS = 2000, out = [];
+function time(draw, flush) {
+  let best = Infinity;
+  for (let round = 0; round < 5; round++) {
+    const start = performance.now();
+    for (let i = 0; i < CALLS; i++) draw();
+    flush();
+    best = Math.min(best, (performance.now() - start) * 1e6 / CALLS);
+  }
+  return best.toFixed(0);
+}
+for (const [name, software] of [["canvas2d-cpu", true], ["canvas2d-gpu", false]]) {
+  const canvas = new OffscreenCanvas(W, W);
+  const g = canvas.getContext("2d", { willReadFrequently: software });
+  g.strokeStyle = "rgba(232,220,200,0.753)";
+  g.lineWidth = 8;
+  g.lineCap = "round";
+  // Reading a pixel back makes the browser finish the drawing.
+  out.push(`${name} ${time(() => { g.beginPath(); g.moveTo(20, 30); g.lineTo(420, 410); g.stroke(); }, () => g.getImageData(0, 0, 1, 1))}`);
+}
+const bytes = Uint8Array.from(atob("__WASM__"), c => c.charCodeAt(0));
+const w = (await WebAssembly.instantiate(bytes, {})).instance.exports;
+w.__wasm_call_ctors?.();
+const n = W * W * 4, px = w.blood_alloc(n, 16) >>> 0;
+out.push(`bpx-wasm ${time(() => w.bpx_line(px, n, W, 20, 30, 420, 410, 8, 0xE8DCC8C0), () => {})}`);
+document.getElementById("out").textContent = out.join("\n");
+</script>

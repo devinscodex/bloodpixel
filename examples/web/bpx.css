@@ -1,0 +1,8 @@
+/* bpx draws the pixels; CSS lays them out. */
+:root {
+  --bpx-back: #110809;
+  --bpx-accent: #b3121f;
+  color-scheme: dark;
+}
+body { margin: 0; min-height: 100vh; display: grid; place-content: center; background: var(--bpx-back); }
+canvas { width: min(80vmin, 384px); filter: drop-shadow(0 0 1rem var(--bpx-accent)); }
