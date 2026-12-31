@@ -1,0 +1,66 @@
+namespace app
+
+// Menu, dialogs and saving. Call after `open`.
+
+pub extern service Desktop {
+    /// Start a menu in the menu bar.
+    fn submenu(label: [u8]) = "bpxapp_submenu"
+    /// Add to the last menu; `id` 1..65535 arrives as `MENU`, 0 is a separator.
+    fn item(id: u32, label: [u8]) = "bpxapp_item"
+    fn check(id: u32, on: u32) = "bpxapp_check"
+    /// Yes, no or cancel: returns `YES`, `NO` or `CANCEL`.
+    fn ask(text: [u8]) -> u32 = "bpxapp_ask"
+    fn message(text: [u8]) = "bpxapp_message"
+    /// The open or save dialog. `filter` is `label|pattern|label|pattern`.
+    /// Returns the path's length in `out`, 0 when cancelled.
+    fn pick(save: u32, filter: [u8], mut out: [u8]) -> u32 = "bpxapp_pick"
+    /// Replace the file in one step; 0 when it could not be written.
+    fn file_write(path: [u8], data: [u8]) -> u32 = "bpxapp_file_write"
+}
+
+pub const CANCELLED: u32 = 0u32
+pub const YES: u32 = 1u32
+pub const NO: u32 = 2u32
+
+pub fn submenu(label: str) needs { Desktop } {
+    let text = std.bytes.of_str(label)
+    Desktop.submenu(text.view_of())
+}
+
+pub fn item(id: u32, label: str) needs { Desktop } {
+    let text = std.bytes.of_str(label)
+    Desktop.item(id, text.view_of())
+}
+
+pub fn separator() needs { Desktop } { item(0u32, "") }
+
+pub fn check(id: u32, on: bool) needs { Desktop } {
+    Desktop.check(id, if on { 1u32 } else { 0u32 })
+}
+
+pub fn ask(question: str) -> u32 needs { Desktop } {
+    let text = std.bytes.of_str(question)
+    Desktop.ask(text.view_of())
+}
+
+pub fn message(words: str) needs { Desktop } {
+    let text = std.bytes.of_str(words)
+    Desktop.message(text.view_of())
+}
+
+/// The chosen path, `.None` when cancelled. The first pattern's extension is
+/// added to a name typed without one.
+pub fn pick_file(save: bool, filter: str) -> Option<str> needs { Desktop } {
+    let patterns = std.bytes.of_str(filter)
+    let out: Vec<u8> = std.Vec.filled(1024u64, 0u8)
+    let n = Desktop.pick(if save { 1u32 } else { 0u32 }, patterns.view_of(), mut out)
+    if n == 0u32 { return .None }
+    out.truncate(n.to_u64())
+    (try std.bytes.Bytes.from_vec(move out).to_str()).ok()
+}
+
+/// Whether the file at `path` now holds `data`.
+pub fn save_file(path: str, data: [u8]) -> bool needs { Desktop } {
+    let name = std.bytes.of_str(path)
+    Desktop.file_write(name.view_of(), data) != 0u32
+}

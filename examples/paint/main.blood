@@ -1,0 +1,286 @@
+namespace paint
+
+// A small drawing program over bpx/app: paint, pan, zoom, mirror, open and save.
+//   paint.exe [picture.png]
+
+const OPEN: u32 = 1u32
+const SAVE: u32 = 2u32
+const SAVE_AS: u32 = 3u32
+const EXIT: u32 = 4u32
+const ZOOM_IN: u32 = 10u32
+const ZOOM_OUT: u32 = 11u32
+const FIT: u32 = 12u32
+const MIRROR: u32 = 13u32
+
+const PNG: str = "PNG picture|*.png"
+const INKS: u64 = 4u64
+
+struct Paint {
+    pixels: Vec<u8>
+    w: u32
+    h: u32
+    path: str
+    changed: bool
+    v: app.View
+    cw: u32
+    ch: u32
+    ink: u64
+    /// The pointer painting or panning, and where it last was in the picture.
+    held: Option<u32>
+    panning: bool
+    last_x: f32
+    last_y: f32
+}
+
+fn ink(i: u64) -> bpx.Color {
+    match i {
+        0u64 => bpx.Color { r: 20u8, g: 20u8, b: 24u8 },
+        1u64 => bpx.Color { r: 180u8, g: 35u8, b: 44u8 },
+        2u64 => bpx.Color { r: 47u8, g: 111u8, b: 191u8 },
+        _ => bpx.Color { r: 255u8, g: 255u8, b: 255u8 },
+    }
+}
+
+pub fn main() {
+    provide { bpx.System } {
+        provide { app.Window } {
+            provide { app.Desktop } {
+                run()
+            }
+        }
+    }
+}
+
+fn run() needs { bpx.System, app.Window, app.Desktop } {
+    if !app.open("Paint", 960u32, 640u32, 0u32) { return }
+    app.Window.cursor(app.CROSS)
+    menus()
+    let p = Paint {
+        pixels: std.Vec.filled(800u64 * 600u64 * 4u64, 255u8), w: 800u32, h: 600u32, path: "", changed: false,
+        v: app.View { zoom: 1.0, ox: 0.0, oy: 0.0, mirror: 0u32, left: 0u32, background: 5263440u32 },
+        cw: 0u32, ch: 0u32, ink: 0u64, held: .None, panning: false, last_x: 0.0, last_y: 0.0
+    }
+    // A name that does not exist yet is where Save will write.
+    if bpx.arg(1u32) is .Some(path) {
+        load(mut p, path)
+        p.path = path
+    }
+    measure(mut p)
+    p.v = app.fit(p.v, p.cw, p.ch, p.w, p.h, 0.95)
+    name(p)
+    redraw(p)
+    let e = app.no_event()
+    while true {
+        app.Window.next(mut e)
+        if e.kind == app.CLOSE {
+            if may_discard(mut p) { break }
+        } else if e.kind == app.MENU {
+            if e.code == EXIT {
+                if may_discard(mut p) { break }
+            } else {
+                command(mut p, e.code)
+            }
+        } else if e.kind == app.KEY {
+            let id = shortcut(e.code, e.mods)
+            if id != 0u32 { command(mut p, id) }
+        } else if e.kind == app.RESIZE {
+            measure(mut p)
+            redraw(p)
+        } else if e.kind == app.WHEEL {
+            zoom(mut p, if e.wheel > 0.0 { 1.25 } else { 0.8 }, e.x, e.y)
+        } else {
+            pointer(mut p, e)
+        }
+    }
+}
+
+fn menus() needs { app.Desktop } {
+    app.submenu("&File")
+    app.item(OPEN, "&Open...\tCtrl+O")
+    app.item(SAVE, "&Save\tCtrl+S")
+    app.item(SAVE_AS, "Save &as...")
+    app.separator()
+    app.item(EXIT, "E&xit")
+    app.submenu("&View")
+    app.item(ZOOM_IN, "Zoom &in\t+")
+    app.item(ZOOM_OUT, "Zoom &out\t-")
+    app.item(FIT, "&Fit window\t0")
+    app.separator()
+    app.item(MIRROR, "&Mirror\tM")
+}
+
+fn shortcut(key: u32, mods: u32) -> u32 {
+    // Alt belongs to the menu bar.
+    if mods & app.ALT != 0u32 { return 0u32 }
+    if mods & app.CTRL != 0u32 {
+        match key {
+            79u32 => OPEN,
+            83u32 => SAVE,
+            _ => 0u32,
+        }
+    } else {
+        match key {
+            187u32 | 107u32 => ZOOM_IN,
+            189u32 | 109u32 => ZOOM_OUT,
+            48u32 => FIT,
+            77u32 => MIRROR,
+            _ => 0u32,
+        }
+    }
+}
+
+fn command(mut p: Paint, id: u32) needs { bpx.System, app.Window, app.Desktop } {
+    if p.held is .Some(_) { return }
+    if id == OPEN {
+        if !may_discard(mut p) { return }
+        if app.pick_file(false, PNG) is .Some(path) {
+            if load(mut p, path) {
+                p.path = path
+                p.v = app.fit(p.v, p.cw, p.ch, p.w, p.h, 0.95)
+            } else {
+                app.message("Could not open $path")
+            }
+        }
+    } else if id == SAVE {
+        let _ = save(mut p, false)
+    } else if id == SAVE_AS {
+        let _ = save(mut p, true)
+    } else if id == ZOOM_IN {
+        zoom(mut p, 1.25, p.cw.to_f32() / 2.0, p.ch.to_f32() / 2.0)
+    } else if id == ZOOM_OUT {
+        zoom(mut p, 0.8, p.cw.to_f32() / 2.0, p.ch.to_f32() / 2.0)
+    } else if id == FIT {
+        p.v = app.fit(p.v, p.cw, p.ch, p.w, p.h, 0.95)
+    } else if id == MIRROR {
+        p.v.mirror = 1u32 - p.v.mirror
+        app.check(MIRROR, p.v.mirror != 0u32)
+    }
+    name(p)
+    redraw(p)
+}
+
+/// Replace the picture with the PNG at `path`; false leaves it as it was.
+fn load(mut p: Paint, path: str) -> bool needs { bpx.System } {
+    let .Some(bytes) = bpx.read_file(path, 100000000u32) else { return false }
+    let .Some(img) = (try image.decode(bytes.view_of(), image.Caps.default())).ok() else { return false }
+    if img.w == 0u32 || img.h == 0u32 || img.pixels.len() != img.w.to_u64() * img.h.to_u64() * 4u64 { return false }
+    p.w = img.w
+    p.h = img.h
+    p.pixels = img.pixels.clone()
+    p.changed = false
+    true
+}
+
+fn save(mut p: Paint, choose: bool) -> bool needs { app.Window, app.Desktop } {
+    let path = p.path.clone()
+    if choose || path == "" {
+        let .Some(chosen) = app.pick_file(true, PNG) else { return false }
+        path = chosen
+    }
+    let picture = image.Image { w: p.w, h: p.h, pixels: p.pixels.clone() }
+    let .Some(data) = (try image.png.encode(picture)).ok() else {
+        app.message("Could not make the PNG.")
+        return false
+    }
+    if !app.save_file(path, data.view_of()) {
+        app.message("Could not write $path")
+        return false
+    }
+    p.path = path.clone()
+    p.changed = false
+    name(p)
+    true
+}
+
+/// True when it is safe to drop the picture.
+fn may_discard(mut p: Paint) -> bool needs { app.Window, app.Desktop } {
+    if !p.changed { return true }
+    let answer = app.ask("Save your changes first?")
+    if answer == app.YES { return save(mut p, false) }
+    answer == app.NO
+}
+
+fn name(p: Paint) needs { app.Window } {
+    let star = if p.changed { "* " } else { "" }
+    let file = if p.path == "" { "untitled" } else { p.path }
+    app.title("$star$file - Paint")
+}
+
+fn measure(mut p: Paint) needs { app.Window } {
+    let w = 0u32
+    let h = 0u32
+    let dpi = 0u32
+    app.Window.client(mut w, mut h, mut dpi)
+    p.cw = w
+    p.ch = h
+    p.v.left = std.num.max(dpi, 96u32) / 2u32
+}
+
+fn zoom(mut p: Paint, factor: f32, x: f32, y: f32) needs { app.Window } {
+    p.v = app.zoom_to(p.v, p.cw, (p.v.zoom * factor).max(0.05).min(32.0), x, y)
+    redraw(p)
+}
+
+fn show(p: Paint, area: app.Rect) needs { app.Window } {
+    app.Window.present(p.pixels.view_of(), p.w, p.h, p.v, area)
+}
+
+fn redraw(p: Paint) needs { app.Window } {
+    show(p, app.everything())
+    // The tool bar: one square cell per ink, the chosen one marked.
+    let side = p.v.left.to_u64()
+    let h = p.ch.to_u64()
+    if side == 0u64 || h == 0u64 { return }
+    let bar: Vec<u8> = std.Vec.filled(side * h * 4u64, 48u8)
+    let c = side.to_f32()
+    for i in 0..INKS {
+        let y = c * (i.to_f32() + 0.5)
+        if i == p.ink { bpx.line(mut bar, side, c / 2.0, y, c / 2.0, y, c * 0.95, bpx.Color { r: 240u8, g: 204u8, b: 60u8 }) }
+        bpx.line(mut bar, side, c / 2.0, y, c / 2.0, y, c * 0.7, ink(i))
+    }
+    app.Window.strip(bar.view_of(), p.v.left, p.ch)
+}
+
+fn pointer(mut p: Paint, e: app.Event) needs { app.Window } {
+    if e.kind == app.DOWN {
+        if p.held is .Some(_) { return }
+        if e.x < p.v.left.to_f32() {
+            let i = (e.y / p.v.left.to_f32()).max(0.0).to_u64()
+            if i < INKS {
+                p.ink = i
+                redraw(p)
+            }
+            return
+        }
+        p.panning = e.mods & app.SPACE != 0u32 || e.buttons & app.MIDDLE != 0u32
+        if !p.panning && e.tool == app.MOUSE && e.buttons & app.PRIMARY == 0u32 { return }
+        p.held = .Some(e.id)
+        // Panning keeps this picture point under the pointer.
+        p.last_x = app.picture_x(p.v, p.cw, e.x)
+        p.last_y = app.picture_y(p.v, e.y)
+    }
+    let .Some(id) = p.held else { return }
+    if id != e.id { return }
+    if e.kind == app.UP || e.kind == app.CANCEL {
+        p.held = .None
+        name(p)
+        return
+    }
+    if e.kind != app.DOWN && e.kind != app.MOVE { return }
+    if p.panning {
+        p.v = app.anchor(p.v, p.cw, p.last_x, p.last_y, e.x, e.y)
+        redraw(p)
+        return
+    }
+    let force = if e.has_pressure != 0u32 { e.pressure.min(1.0) } else { 1.0 }
+    let width = (16.0 * force).max(1.0) * (if e.tool == app.ERASER { 3.0 } else { 1.0 })
+    let color = if e.tool == app.ERASER { ink(INKS - 1u64) } else { ink(p.ink) }
+    let x = app.picture_x(p.v, p.cw, e.x)
+    let y = app.picture_y(p.v, e.y)
+    bpx.line(mut p.pixels, p.w.to_u64(), p.last_x, p.last_y, x, y, width, color)
+    p.changed = true
+    let pad = width / 2.0 + 1.0
+    show(p, app.client_rect(p.v, p.cw, p.last_x.min(x) - pad, p.last_y.min(y) - pad, p.last_x.max(x) + pad, p.last_y.max(y) + pad))
+    p.last_x = x
+    p.last_y = y
+}

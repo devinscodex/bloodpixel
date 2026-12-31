@@ -1,0 +1,73 @@
+namespace app
+
+// Where a picture sits in the client area. Pure: any target.
+
+@repr(C) @derive(Copy) pub struct View {
+    /// Screen pixels per picture pixel.
+    zoom: f32
+    /// The picture point at the canvas's top left (top right when mirrored).
+    ox: f32
+    oy: f32
+    /// Not 0 to show the picture flipped left to right.
+    mirror: u32
+    /// The canvas starts this many pixels from the client's left edge.
+    left: u32
+    /// `0xRRGGBB` around the picture.
+    background: u32
+}
+
+/// Client pixels `x0..x1`, `y0..y1`.
+@repr(C) @derive(Copy) pub struct Rect {
+    x0: i32
+    y0: i32
+    x1: i32
+    y1: i32
+}
+
+/// The whole client area.
+pub fn everything() -> Rect { Rect { x0: 0i32, y0: 0i32, x1: 2147483647i32, y1: 2147483647i32 } }
+
+/// Canvas column of client `x`; `cw` is the client width.
+fn column(v: View, cw: u32, x: f32) -> f32 {
+    if v.mirror != 0u32 { cw.to_f32() - x } else { x - v.left.to_f32() }
+}
+
+pub fn picture_x(v: View, cw: u32, x: f32) -> f32 { v.ox + column(v, cw, x) / v.zoom }
+pub fn picture_y(v: View, y: f32) -> f32 { v.oy + y / v.zoom }
+
+/// `v` scrolled so that picture point (`px`, `py`) is at client (`x`, `y`).
+pub fn anchor(v: View, cw: u32, px: f32, py: f32, x: f32, y: f32) -> View {
+    View {
+        zoom: v.zoom, ox: px - column(v, cw, x) / v.zoom, oy: py - y / v.zoom,
+        mirror: v.mirror, left: v.left, background: v.background
+    }
+}
+
+/// `v` at `zoom`, keeping the picture point under client (`x`, `y`) there.
+pub fn zoom_to(v: View, cw: u32, zoom: f32, x: f32, y: f32) -> View {
+    let next = View { zoom, ox: v.ox, oy: v.oy, mirror: v.mirror, left: v.left, background: v.background }
+    anchor(next, cw, picture_x(v, cw, x), picture_y(v, y), x, y)
+}
+
+/// The whole `w` x `h` picture centred, filling `share` of the canvas.
+pub fn fit(v: View, cw: u32, ch: u32, w: u32, h: u32, share: f32) -> View {
+    let vw = (cw.to_f32() - v.left.to_f32()).max(1.0)
+    let vh = ch.to_f32().max(1.0)
+    let zoom = (vw / w.to_f32()).min(vh / h.to_f32()) * share
+    View {
+        zoom, ox: w.to_f32() / 2.0 - vw / zoom / 2.0, oy: h.to_f32() / 2.0 - vh / zoom / 2.0,
+        mirror: v.mirror, left: v.left, background: v.background
+    }
+}
+
+/// The client area showing picture pixels `x0..x1`, `y0..y1`, with a margin.
+pub fn client_rect(v: View, cw: u32, x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
+    let a = (x0 - v.ox) * v.zoom
+    let b = (x1 - v.ox) * v.zoom
+    let left = if v.mirror != 0u32 { cw.to_f32() - b } else { v.left.to_f32() + a }
+    let right = if v.mirror != 0u32 { cw.to_f32() - a } else { v.left.to_f32() + b }
+    Rect {
+        x0: left.to_i32() - 2i32, y0: ((y0 - v.oy) * v.zoom).to_i32() - 2i32,
+        x1: right.to_i32() + 2i32, y1: ((y1 - v.oy) * v.zoom).to_i32() + 2i32
+    }
+}

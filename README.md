@@ -28,6 +28,8 @@ beside C, Rust, assembly, Python and Canvas 2D: [CASESTUDY.md](CASESTUDY.md).
 |---|---|
 | `bpx/bpx.blood` | the renderer: pure functions over a pixel buffer, any target |
 | `bpx/window.blood`, `bpx/win.c` | the Windows window behind them |
+| `app/` | application window: pen input, picture view, menu, dialogs |
+| `examples/paint/` | a small drawing program over `app/` |
 | `clock/` | first application: a clock over ClocX styles, desktop and web |
 | `pc/` | `bloodpc.exe`, My PC: a summary of the machine and CPU and memory benchmarks |
 
@@ -52,6 +54,58 @@ One borderless, per-pixel-alpha window per process, dragged from anywhere.
 shown), `wait` (sleeps; returns 0 on time out, else `CLOSE`, `MOVED`, `MENU`
 for a right click, or `APP` when `WM_APP` is posted to it), `position`, `topmost`, `handle`, `now_ms` and `log_to`.
 Fully transparent pixels let clicks through.
+
+## Application window (Windows)
+
+The `app` package is for programs with an ordinary window: resizable, with a
+menu bar, per-monitor DPI, and pen, mouse and touch input. It is separate from
+`bpx.Window`, so programs that do not use it link none of it. `examples/paint/`
+uses all of it. Add `Dep { name: "app", allow_ffi: true }`, provide `app.Window`
+and `app.Desktop`, and for a program without a console add
+`ffi: Ffi { windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }`.
+
+```blood
+if !app.open("Paint", 960u32, 640u32, 0u32) { return }   // or app.MAXIMIZED
+let e = app.no_event()
+while true {
+    app.Window.next(mut e)
+    if e.kind == app.CLOSE { break }
+}
+```
+
+| Call | Does |
+|---|---|
+| `open(name, width, height, flags)` | show the window; client size at 96 DPI, 0 for the system's choice |
+| `app.Window.next(mut e)` | wait for the next event |
+| `app.Window.client(mut w, mut h, mut dpi)` | client size in pixels and DPI |
+| `title(text)`, `app.Window.cursor(app.CROSS)` | window title; `ARROW` or `CROSS` |
+| `app.Window.present(pixels, w, h, v, area)` | draw `area` of the client from an opaque RGBA picture through `View` `v` |
+| `app.Window.strip(pixels, w, h)` | an opaque RGBA image in the top left corner, for a tool bar |
+| `submenu(label)`, `item(id, label)`, `separator()`, `check(id, on)` | the menu bar; choosing an item sends `MENU` with `code` = `id` |
+| `ask(question)` | `YES`, `NO` or `CANCELLED` |
+| `message(words)` | a message box |
+| `pick_file(save, "PNG picture\|*.png")` | open or save dialog; `.None` when cancelled |
+| `save_file(path, data)` | replace a file in one step; `false` when it could not be written |
+
+**Events** (`app.Event`): `DOWN`, `MOVE` (in contact), `HOVER`, `UP`, `CANCEL`
+(the window lost the pointer; no position), `KEY`, `WHEEL`, `MENU`, `RESIZE`
+(measure and redraw) and `CLOSE`. Pointer events carry `x`, `y`, `id`, `tool`
+(`MOUSE`, `PEN`, `ERASER`, `TOUCH`), `buttons`, `mods` (`CTRL`, `SHIFT`, `ALT`,
+`SPACE`), `has_pressure` and `pressure` (0..1), `tilt_x`, `tilt_y`, `rotation`
+and `time_us`; every coalesced sample arrives. `KEY` carries the virtual key in
+`code`, also with Alt held, so check `mods` before treating it as a shortcut.
+`WHEEL` carries notches in `wheel`.
+
+**View**: `zoom`, the picture point `ox`, `oy` at the canvas's top left, `mirror`,
+the canvas's `left` edge (the tool bar's width) and the `background` colour.
+`picture_x`, `picture_y`, `anchor`, `zoom_to`, `fit` and `client_rect` convert
+between client and picture and give the area to redraw. Zoomed out, pixels are
+averaged 2x2.
+
+The window keeps what was presented and repaints itself. While Windows runs its
+own loop (dragging the window's edge, an open menu) the program receives no
+events and the picture is not redrawn to a new size until the loop ends.
+Pen input has not been tried with a real pen.
 
 ## Write a program
 
@@ -138,7 +192,7 @@ copy it, as the clock does.
 
 ## Not there yet
 
-Desktop text, widgets, pointer and keyboard events, resizable windows, Linux.
+Desktop text, widgets, text input, Linux.
 
 ## Calendar and alarms (Windows)
 

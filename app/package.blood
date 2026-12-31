@@ -1,0 +1,8 @@
+Package {
+    name: "app"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["bpxapp_*"]
+        windows: Link { c_sources: ["win.c"], libs: ["user32", "gdi32", "comdlg32"] }
+    }
+}

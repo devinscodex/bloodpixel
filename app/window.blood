@@ -1,0 +1,108 @@
+namespace app
+
+// An application window: resizable, with a menu bar, per-monitor DPI, pen,
+// mouse and touch input. `win.c` is the Windows side.
+
+/// One input or window event; fields that do not apply are zero.
+@repr(C) @derive(Copy) pub struct Event {
+    /// Microseconds on a monotonic clock.
+    time_us: u64
+    /// `DOWN`, `MOVE`, `UP`, `HOVER`, `CANCEL`, `KEY`, `WHEEL`, `MENU`, `RESIZE` or `CLOSE`.
+    kind: u32
+    /// Pointer events: `MOUSE`, `PEN`, `ERASER` or `TOUCH`.
+    tool: u32
+    /// Pointer identity, to tell simultaneous pointers apart.
+    id: u32
+    /// Held buttons: `PRIMARY` (also the pen tip), `SECONDARY` (pen barrel), `MIDDLE`.
+    buttons: u32
+    /// Held keys: `CTRL`, `SHIFT`, `ALT`, `SPACE`.
+    mods: u32
+    /// The Windows virtual key of `KEY`, the item of `MENU`.
+    code: u32
+    has_pressure: u32
+    /// 0..1, when `has_pressure` is not 0.
+    pressure: f32
+    /// Degrees from upright, -90..90: positive right and towards the user.
+    tilt_x: i32
+    tilt_y: i32
+    /// Pen barrel rotation in degrees, 0..359.
+    rotation: u32
+    /// Client pixels.
+    x: f32
+    y: f32
+    /// Wheel notches, positive away from the user.
+    wheel: f32
+}
+
+pub const DOWN: u32 = 1u32
+/// A pointer in contact moved; every sample arrives, oldest first.
+pub const MOVE: u32 = 2u32
+pub const UP: u32 = 3u32
+/// A pointer moved without contact.
+pub const HOVER: u32 = 4u32
+/// The window lost the pointer: end whatever it was doing. Has no position.
+pub const CANCEL: u32 = 5u32
+pub const KEY: u32 = 6u32
+pub const WHEEL: u32 = 7u32
+pub const MENU: u32 = 8u32
+/// The client size or DPI changed: measure and redraw.
+pub const RESIZE: u32 = 9u32
+/// The user asked to close; returning from `main` closes.
+pub const CLOSE: u32 = 10u32
+
+pub const MOUSE: u32 = 0u32
+pub const PEN: u32 = 1u32
+pub const ERASER: u32 = 2u32
+pub const TOUCH: u32 = 3u32
+
+pub const PRIMARY: u32 = 1u32
+pub const SECONDARY: u32 = 2u32
+pub const MIDDLE: u32 = 4u32
+
+pub const CTRL: u32 = 1u32
+pub const SHIFT: u32 = 2u32
+pub const ALT: u32 = 4u32
+pub const SPACE: u32 = 8u32
+
+/// Flag of `open`.
+pub const MAXIMIZED: u32 = 1u32
+
+pub const ARROW: u32 = 0u32
+pub const CROSS: u32 = 1u32
+
+/// One window per program.
+pub extern service Window {
+    /// Show the window; `name` captions it and its dialogs. `width` x `height`
+    /// is the client size at 96 DPI, 0 for the system's choice. Returns 0 on failure.
+    fn open(name: [u8], width: u32, height: u32, flags: u32) -> u32 = "bpxapp_open"
+    /// The next event, waiting for one.
+    fn next(mut e: Event) = "bpxapp_next"
+    /// Client size in pixels, and dots per inch (96 is 100 %).
+    fn client(mut w: u32, mut h: u32, mut dpi: u32) = "bpxapp_client"
+    fn title(text: [u8]) = "bpxapp_title"
+    /// `ARROW` or `CROSS` over the client area.
+    fn cursor(shape: u32) = "bpxapp_cursor"
+    /// Draw `area` of the client from an opaque `w` x `h` RGBA picture seen
+    /// through `v`; nothing left of `v.left` is touched.
+    fn present(pixels: [u8], w: u32, h: u32, v: View, area: Rect) = "bpxapp_present"
+    /// Draw an opaque `w` x `h` RGBA image in the top left corner (a tool bar).
+    fn strip(pixels: [u8], w: u32, h: u32) = "bpxapp_strip"
+}
+
+pub fn no_event() -> Event {
+    Event {
+        time_us: 0u64, kind: 0u32, tool: 0u32, id: 0u32, buttons: 0u32, mods: 0u32, code: 0u32,
+        has_pressure: 0u32, pressure: 0.0, tilt_x: 0i32, tilt_y: 0i32, rotation: 0u32,
+        x: 0.0, y: 0.0, wheel: 0.0
+    }
+}
+
+pub fn open(name: str, width: u32, height: u32, flags: u32) -> bool needs { Window } {
+    let text = std.bytes.of_str(name)
+    Window.open(text.view_of(), width, height, flags) != 0u32
+}
+
+pub fn title(text: str) needs { Window } {
+    let bytes = std.bytes.of_str(text)
+    Window.title(bytes.view_of())
+}

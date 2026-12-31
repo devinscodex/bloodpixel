@@ -1,0 +1,23 @@
+namespace app
+
+fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.001 }
+
+fn seen(mirror: u32) -> View { View { zoom: 2.0, ox: 10.0, oy: 20.0, mirror, left: 64u32, background: 0u32 } }
+
+test "zooming keeps the point under the pointer, mirrored or not" {
+    for mirror in 0..2u32 {
+        let v = seen(mirror)
+        let z = zoom_to(v, 800u32, 5.0, 300.0, 200.0)
+        assert(near(picture_x(z, 800u32, 300.0), picture_x(v, 800u32, 300.0)))
+        assert(near(picture_y(z, 200.0), picture_y(v, 200.0)))
+    }
+}
+
+test "the mirrored dirty area covers the mirrored pixels" {
+    let v = seen(1u32)
+    let r = client_rect(v, 800u32, 30.0, 40.0, 50.0, 60.0)
+    // Picture x 30 and 50 are canvas columns 40 and 80, counted from the right.
+    assert(r.x0 <= 720i32 && r.x1 >= 760i32)
+    assert(near(picture_x(v, 800u32, 760.0), 30.0) && near(picture_x(v, 800u32, 720.0), 50.0))
+    assert(r.y0 <= 40i32 && r.y1 >= 80i32)
+}
