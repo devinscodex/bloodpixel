@@ -12,7 +12,7 @@ wchar_t presets[MAX_PATH], favorites[MAX_PATH], current[MAX_PATH], chosen[MAX_PA
 
 enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, TOGGLE_WEATHER = 11, TOGGLE_LOCK = 12, STARTUP = 13, PLACE = 44, PICK_THEME = 60, NUMERALS = 80, RESIZE = 1000,
        LIVE = 90, FILLS = 94, DRAINS = 95,
-       TOGGLE_DIALS = 14, WATCH_TOGGLE = 15, WATCH_RESET = 16, TIMER_CANCEL = 17, TIMER_CUSTOM = 18, TIMER = 10000 };
+       TOGGLE_DIALS = 14, WATCH_TOGGLE = 15, WATCH_RESET = 16, TIMER_CANCEL = 17, TIMER_CUSTOM = 18, MY_PC = 20, TIMER = 10000 };
 enum { THEMES = 16 };
 extern wchar_t theme_name[64];
 
@@ -137,6 +137,23 @@ uint32_t clock_has_faces(const uint8_t *folder, size_t n) {
     return 1;
 }
 
+// bloodpc.exe in the clock's own folder; 0 when it is not there.
+static int my_pc(wchar_t out[MAX_PATH]) {
+    DWORD n = GetModuleFileNameW(NULL, out, MAX_PATH);
+    wchar_t *slash = n && n < MAX_PATH ? wcsrchr(out, L'\\') : NULL;
+    if (!slash || slash - out + 13 >= MAX_PATH) return 0;
+    lstrcpyW(slash + 1, L"bloodpc.exe");
+    return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
+}
+
+static void open_my_pc(void) {
+    wchar_t exe[MAX_PATH];
+    STARTUPINFOW start = {sizeof start};
+    PROCESS_INFORMATION process;
+    if (my_pc(exe) && CreateProcessW(exe, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process))
+        CloseHandle(process.hThread), CloseHandle(process.hProcess);
+}
+
 uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t *name, size_t n) {
     HWND h = (HWND)(uintptr_t)owner;
     uint32_t result = 0;
@@ -205,6 +222,8 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     AppendMenuW(top, MF_POPUP, (UINT_PTR)timing, L"Stopwatch && timer");
     AppendMenuW(top, MF_SEPARATOR, 0, NULL);
     agenda_menu(top, options);
+    wchar_t pc[MAX_PATH];
+    AppendMenuW(top, MF_STRING | (my_pc(pc) ? 0 : MF_GRAYED), MY_PC, L"My PC...");
     AppendMenuW(top, MF_POPUP, (UINT_PTR)options, L"Options");
     AppendMenuW(top, MF_SEPARATOR, 0, NULL);
     AppendMenuW(top, MF_STRING, QUIT, L"Quit");
@@ -218,6 +237,7 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     if (choice == STARTUP) toggle_startup();
     else if (choice == TIMER_CUSTOM) agenda_ask_timer(h);
     else if (choice == FACES) faces_open(h);
+    else if (choice == MY_PC) open_my_pc();
     else if (choice == EDIT_THEME) edit_theme();
     else if (choice == FOLDER) {
         wchar_t command[MAX_PATH + 32];

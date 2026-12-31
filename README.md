@@ -29,6 +29,7 @@ beside C, Rust, assembly, Python and Canvas 2D: [CASESTUDY.md](CASESTUDY.md).
 | `bpx/bpx.blood` | the renderer: pure functions over a pixel buffer, any target |
 | `bpx/window.blood`, `bpx/win.c` | the Windows window behind them |
 | `clock/` | first application: a clock over ClocX styles, desktop and web |
+| `pc/` | `bloodpc.exe`, My PC: a summary of the machine and CPU and memory benchmarks |
 
 ## Drawing
 
@@ -93,7 +94,7 @@ Right click returns `MENU`; close with Alt+F4. On Windows: `blood build dot.main
 ```sh
 blood test          # includes an exact-pixel test of the renderer
 blood bench bpx     # timings below
-./build.sh [/mnt/c/...]   # tests, web build, and from WSL the Windows clock
+./build.sh [/mnt/c/...]   # tests, web build, and from WSL the Windows programs
 ```
 
 `build.sh` needs `wasm-ld`; the Windows build needs Blood, LLVM and Visual Studio
@@ -116,6 +117,8 @@ menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `sty
 **Show > Chronograph dials** adds three small dials over any face: running seconds (left), stopwatch minutes (right) and the timer's time left (below). **Stopwatch & timer** starts, pauses and resets the stopwatch and sets a timer of 1, 5, 10, 25 or your own number of minutes. While the stopwatch runs, the big second hand follows it; a row under the face shows its time to tenths and the timer's time left. The timer rings like an alarm. Both carry on while the clock is closed, and a timer that ran out meanwhile rings once at the next start.
 
 **Show > Live effect** adds motion over any face. **Blood fill** stands blood in the dial under the numerals and hands: it rises with the share of the day gone and empties at midnight, or starts full and drains. **Hourglass** is a small glass of blood that runs out over the hour and starts again, or over the countdown timer while one runs. **Clockwork** turns meshing gears behind the hands, a tick a second.
+
+**My PC...** starts `bloodpc.exe` from the clock's folder: Windows, board, CPU, memory, graphics, display, disk and address details with **Copy**, a GPU page (information only) and CPU and memory benchmarks whose best results are kept in `%APPDATA%/bpx/bench.txt`.
 
 **Choose face...** shows every style with its hands, under Favorites, BloodClock, Classic and All. A face whose ini starts `; Group: Name` gets a tab of its own (up to four). Click one and the clock changes; click its drop (or Ctrl+D) to keep it as a favorite; type to search. It opens beside the clock and previews as you go; Enter keeps the face, Esc goes back.
 
