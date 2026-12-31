@@ -19,12 +19,14 @@ static HBITMAP bitmap;
 static uint8_t *bits;
 static SIZE size;
 static uint32_t event;
+static int locked;
 
 enum { CLOSE = 1, MOVED = 2, MENU = 3, APP = 4, WHEEL_UP = 5, WHEEL_DOWN = 6, REDRAW = 7 };
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
-    case WM_NCHITTEST: return HTCAPTION;  // drag from anywhere
+    case WM_NCHITTEST: return locked ? HTCLIENT : HTCAPTION;  // drag from anywhere
+    case WM_RBUTTONUP: event = MENU; return 0;  // a locked window has no caption
     // Windows' own caption handling can swallow the button release.
     case WM_NCRBUTTONDOWN: return 0;
     case WM_NCRBUTTONUP: event = MENU; return 0;
@@ -100,6 +102,8 @@ void bpx_position(int32_t *x, int32_t *y) {
         *y = r.top;
     }
 }
+
+void bpx_lock(uint32_t on) { locked = on != 0; }
 
 void bpx_topmost(uint32_t on) {
     SetWindowPos(window, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);

@@ -9,7 +9,7 @@
 // Shared with the face picker.
 wchar_t presets[MAX_PATH], favorites[MAX_PATH], current[MAX_PATH], chosen[MAX_PATH];
 
-enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, TOGGLE_WEATHER = 11, PLACE = 44, PICK_THEME = 60, RESIZE = 1000 };
+enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, TOGGLE_WEATHER = 11, TOGGLE_LOCK = 12, STARTUP = 13, PLACE = 44, PICK_THEME = 60, RESIZE = 1000 };
 enum { THEMES = 16 };
 extern wchar_t theme_name[64];
 
@@ -81,6 +81,47 @@ static void edit_theme(void) {
         CloseHandle(process.hThread), CloseHandle(process.hProcess);
 }
 
+// "Start with Windows" is a value under the user's Run key naming this program.
+#define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+#define RUN_NAME L"BloodClock"
+
+static void own_command(wchar_t out[MAX_PATH + 2]) {
+    wchar_t exe[MAX_PATH];
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH)) exe[0] = 0;
+    wsprintfW(out, L"\"%s\"", exe);
+}
+
+static int starts_with_windows(void) {
+    wchar_t mine[MAX_PATH + 2], set[MAX_PATH + 2];
+    DWORD bytes = sizeof set;
+    own_command(mine);
+    return RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME, RRF_RT_REG_SZ, NULL, set, &bytes) == ERROR_SUCCESS
+        && !lstrcmpiW(set, mine);
+}
+
+static void toggle_startup(void) {
+    if (starts_with_windows()) {
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME);
+        return;
+    }
+    wchar_t mine[MAX_PATH + 2];
+    own_command(mine);
+    RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME, REG_SZ, mine, (DWORD)(lstrlenW(mine) + 1) * sizeof *mine);
+}
+
+// One clock per settings folder: 0 when one already runs, which comes forward.
+uint32_t clock_single(void) {
+    wchar_t name[MAX_PATH + 16];
+    wsprintfW(name, L"BloodClock %s", favorites);
+    for (wchar_t *c = name; *c; c++)
+        if (*c == L'\\') *c = L'/';  // not allowed in the name of a mutex
+    CreateMutexW(NULL, FALSE, name);  // held until the program ends
+    if (GetLastError() != ERROR_ALREADY_EXISTS) return 1;
+    HWND other = FindWindowW(L"bpx", NULL);
+    if (other) SetForegroundWindow(other), BringWindowToTop(other);
+    return 0;
+}
+
 uint32_t clock_has_faces(const uint8_t *folder, size_t n) {
     wchar_t pattern[MAX_PATH + 8];
     wide(pattern, folder, n);
@@ -120,6 +161,8 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     AppendMenuW(top, MF_STRING | (flags & 8 ? MF_CHECKED : 0), TOGGLE_WEATHER, L"Show weather");
     AppendMenuW(top, MF_STRING, PLACE, L"Weather location...");
     AppendMenuW(top, MF_STRING | (flags & 4 ? MF_CHECKED : 0), TOGGLE_TOP, L"Always on top");
+    AppendMenuW(top, MF_STRING | (flags & 16 ? MF_CHECKED : 0), TOGGLE_LOCK, L"Lock position");
+    AppendMenuW(top, MF_STRING | (starts_with_windows() ? MF_CHECKED : 0), STARTUP, L"Start with Windows");
     AppendMenuW(top, MF_SEPARATOR, 0, NULL);
     agenda_menu(top);
     AppendMenuW(top, MF_SEPARATOR, 0, NULL);
@@ -131,7 +174,8 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     uint32_t choice = (uint32_t)TrackPopupMenu(top, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, NULL);
     theme_end(h);
     DestroyMenu(top);
-    if (choice == FACES) faces_open(h);
+    if (choice == STARTUP) toggle_startup();
+    else if (choice == FACES) faces_open(h);
     else if (choice == EDIT_THEME) edit_theme();
     else if (choice == FOLDER) {
         wchar_t command[MAX_PATH + 32];

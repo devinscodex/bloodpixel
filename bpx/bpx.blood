@@ -101,7 +101,9 @@ pub fn sprite(mut out: [u8], w: u64, src: [u8], sw: u64, sh: u64, ax: f32, ay: f
             let sx = x0 + dx * cos
             let sy = y0 - dx * sin
             if sx <= -1.0 || sy <= -1.0 || sx >= wide || sy >= high { continue }
-            sample(mut out, (y * w + x) * 4u64, src, sw, sh, sx, sy)
+            // Enlarging with two taps a side looks soft; use four.
+            if k > 1.0 { sample_cubic(mut out, (y * w + x) * 4u64, src, sw, sh, sx, sy) }
+            else { sample(mut out, (y * w + x) * 4u64, src, sw, sh, sx, sy) }
         }
     }
 }
@@ -140,6 +142,44 @@ fn sample(mut out: [u8], o: u64, src: [u8], sw: u64, sh: u64, sx: f32, sy: f32) 
         a += alpha
     }
     if a > 0.0 { blend(mut out, o, r, g, b, a.min(1.0)) }
+}
+
+/// Catmull-Rom weights of the four pixels around a point `t` past the second.
+fn cubic(t: f32) -> [f32; 4] {
+    let t2 = t * t
+    let t3 = t2 * t
+    [(-t3 + 2.0 * t2 - t) * 0.5, (3.0 * t3 - 5.0 * t2 + 2.0) * 0.5, (-3.0 * t3 + 4.0 * t2 + t) * 0.5, (t3 - t2) * 0.5]
+}
+
+/// Like `sample`, over four by four pixels, which keeps edges sharp.
+fn sample_cubic(mut out: [u8], o: u64, src: [u8], sw: u64, sh: u64, sx: f32, sy: f32) {
+    let col = sx.floor()
+    let row = sy.floor()
+    let across = cubic(sx - col)
+    let down = cubic(sy - row)
+    let r: f32 = 0.0
+    let g: f32 = 0.0
+    let b: f32 = 0.0
+    let a: f32 = 0.0
+    for j in 0..4u64 {
+        let py = row + j.to_f32() - 1.0
+        if py < 0.0 || py >= sh.to_f32() { continue }
+        for n in 0..4u64 {
+            let px = col + n.to_f32() - 1.0
+            if px < 0.0 || px >= sw.to_f32() { continue }
+            let i = (py.to_u64() * sw + px.to_u64()) * 4u64
+            let alpha = across[n] * down[j] * src[i + 3u64].to_f32() / 255.0
+            r += src[i].to_f32() * alpha
+            g += src[i + 1u64].to_f32() * alpha
+            b += src[i + 2u64].to_f32() * alpha
+            a += alpha
+        }
+    }
+    // The outer weights are negative: keep colour within its alpha.
+    let cover = a.min(1.0)
+    if cover <= 0.0 { return }
+    let top = cover * 255.0
+    blend(mut out, o, r.max(0.0).min(top), g.max(0.0).min(top), b.max(0.0).min(top), cover)
 }
 
 /// Distance from the pivot to the farthest corner, in source pixels.

@@ -103,6 +103,8 @@ the web clock.
 Clock: run `bloodclock.exe [styles folder]`, drag to move, right-click for the
 menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `styles.txt` there names another styles folder.
 
+**Start with Windows** adds the clock to your sign-in programs; **Lock position** stops dragging. One clock runs per settings folder: starting it again brings the running one forward.
+
 **Theme** recolours the menu, gallery and calendar: Blood, Forest, or a file of five `#RRGGBB` colours in `%APPDATA%/bpx/themes`. **Edit this theme** opens it; save and right-click the clock. Faces go in `%APPDATA%/bpx/styles`; with none there and no ClocX, a built-in face is used.
 
 **Size** sets the clock's width in pixels, the same for every face; the wheel over the clock does it in steps.

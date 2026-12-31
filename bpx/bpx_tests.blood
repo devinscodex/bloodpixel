@@ -39,7 +39,7 @@ test "drawing output is stable" {
     for i in 0..v.len() {
         sum = (sum * 31u64 + v[i].to_u64()) % 1000000007u64
     }
-    std.test.assert_eq("pixel sum", sum, 180840618u64)
+    std.test.assert_eq("pixel sum", sum, 563314782u64)
 }
 
 // The row limits must not drop a pixel: compare with testing every pixel.

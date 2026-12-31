@@ -10,6 +10,8 @@ pub extern service Window {
     fn position(mut x: i32, mut y: i32) = "bpx_position"
     /// Keep the window above other windows (on by default), or not.
     fn topmost(on: u32) = "bpx_topmost"
+    /// Stop dragging from moving the window, or allow it again.
+    fn lock(on: u32) = "bpx_lock"
     /// The native handle, for platform code of the application.
     fn handle() -> u64 = "bpx_handle"
     /// Local time in milliseconds past midnight.
