@@ -20,7 +20,7 @@ static uint8_t *bits;
 static SIZE size;
 static uint32_t event;
 
-enum { CLOSE = 1, MOVED = 2, MENU = 3 };
+enum { CLOSE = 1, MOVED = 2, MENU = 3, APP = 4 };
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
@@ -30,6 +30,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_NCRBUTTONUP: event = MENU; return 0;
     case WM_EXITSIZEMOVE: event = MOVED; return 0;
     case WM_CLOSE: event = CLOSE; return 0;
+    case WM_APP: event = APP; return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }

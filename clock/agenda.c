@@ -4,6 +4,8 @@
 //   daily 07:30 Message
 // A thread timer checks them; the clock's message loop runs it. Each window has
 // its own thread, so the clock keeps ticking while one is open.
+// The calendar is attached under the clock and follows it, unless detached;
+// calendar.ini beside the settings remembers that.
 #define WIN32_LEAN_AND_MEAN
 #define UNICODE
 #define _CRT_SECURE_NO_WARNINGS
@@ -13,7 +15,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
-enum { CALENDAR = 40, NEW_ALARM = 41, DELETE_ALARM = 50000, LIMIT = 64, TEXT = 128 };
+enum { CALENDAR = 40, NEW_ALARM = 41, ATTACH = 42, DELETE_ALARM = 50000, LIMIT = 64, TEXT = 128 };
 enum { DATE_ID = 100, TIME_ID, DAILY_ID, MESSAGE_ID };
 
 typedef struct {
@@ -21,7 +23,9 @@ typedef struct {
     wchar_t text[TEXT];
 } Alarm;
 
-static wchar_t path[MAX_PATH];
+static wchar_t path[MAX_PATH], layout[MAX_PATH];
+static volatile LONG shown, attached;
+static HWND anchor;  // the clock's window
 static SRWLOCK lock = SRWLOCK_INIT;
 static int64_t checked;  // local time of the last check, in minutes
 
@@ -75,10 +79,13 @@ static void start(LPTHREAD_START_ROUTINE run, void *arg) {
     if (t) CloseHandle(t);
 }
 
+static void restore_calendar(void);
+
 // Ring what fell due since the last check, including while the PC slept. A
 // one-time alarm missed while the clock was closed rings at the next start.
 static void CALLBACK check(HWND h, UINT m, UINT_PTR id, DWORD ms) {
     (void)h, (void)m, (void)id, (void)ms;
+    restore_calendar();
     SYSTEMTIME now_time;
     GetLocalTime(&now_time);
     int64_t now = minutes(&now_time);
@@ -110,7 +117,13 @@ void agenda_init(const wchar_t *beside) {
     lstrcpynW(path, beside, MAX_PATH);
     wchar_t *slash = wcsrchr(path, L'/'), *back = wcsrchr(path, L'\\');
     if (back > slash) slash = back;
-    if (slash && (size_t)(slash - path) + 12 < MAX_PATH) lstrcpyW(slash + 1, L"alarms.txt");
+    lstrcpynW(layout, path, MAX_PATH);
+    if (slash && (size_t)(slash - path) + 14 < MAX_PATH) {
+        lstrcpyW(slash + 1, L"alarms.txt");
+        lstrcpyW(layout + (slash - path) + 1, L"calendar.ini");
+    }
+    shown = (LONG)GetPrivateProfileIntW(L"calendar", L"shown", 0, layout);
+    attached = (LONG)GetPrivateProfileIntW(L"calendar", L"attached", 1, layout);
     SYSTEMTIME t;
     GetLocalTime(&t);
     checked = minutes(&t);
@@ -118,7 +131,7 @@ void agenda_init(const wchar_t *beside) {
 }
 
 // Common controls with the current look, loaded on first use only.
-static void load_controls(void) {
+void load_controls(void) {
     ACTCTXW c = {sizeof c};
     wchar_t shell[MAX_PATH];
     GetSystemDirectoryW(shell, MAX_PATH - 16);
@@ -135,27 +148,27 @@ static void load_controls(void) {
     if (init) init(&want);
 }
 
-static int scaled(int v) {
+int scaled(int v) {
     HDC dc = GetDC(NULL);
     int dpi = GetDeviceCaps(dc, LOGPIXELSX);
     ReleaseDC(NULL, dc);
     return MulDiv(v, dpi, 96);
 }
 
-static HFONT font(void) {
+HFONT font(void) {
     NONCLIENTMETRICSW m = {sizeof m};
     SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof m, &m, 0);
     return CreateFontIndirectW(&m.lfMessageFont);
 }
 
-static HWND child(HWND parent, const wchar_t *kind, const wchar_t *text, DWORD style, int id, int x, int y, int w, int h, HFONT f) {
+HWND child(HWND parent, const wchar_t *kind, const wchar_t *text, DWORD style, int id, int x, int y, int w, int h, HFONT f) {
     HWND c = CreateWindowExW(wcscmp(kind, L"EDIT") ? 0 : WS_EX_CLIENTEDGE, kind, text, WS_CHILD | WS_VISIBLE | style, scaled(x), scaled(y), scaled(w), scaled(h), parent, (HMENU)(INT_PTR)id, NULL, NULL);
     SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
     return c;
 }
 
 // A fixed-size window of client size w by h near the pointer, inside its screen.
-static HWND open_window(const wchar_t *kind, const wchar_t *title, WNDPROC proc, int w, int h) {
+HWND open_window(const wchar_t *kind, const wchar_t *title, WNDPROC proc, int w, int h) {
     WNDCLASSW c = {0};
     c.lpfnWndProc = proc;
     c.hCursor = LoadCursorW(NULL, IDC_ARROW);
@@ -177,17 +190,12 @@ static HWND open_window(const wchar_t *kind, const wchar_t *title, WNDPROC proc,
 }
 
 // Show the window and serve it until closed; Esc closes, Tab moves between controls.
-static void serve(HWND h) {
+void serve(HWND h) {
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
     MSG m;
     while (IsWindow(h) && GetMessageW(&m, NULL, 0, 0) > 0)
         if (!IsDialogMessageW(h, &m)) TranslateMessage(&m), DispatchMessageW(&m);
-}
-
-static LRESULT CALLBACK calendar_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
-    if (msg == WM_COMMAND && LOWORD(w) == IDCANCEL) { DestroyWindow(h); return 0; }
-    return DefWindowProcW(h, msg, w, l);
 }
 
 static LRESULT CALLBACK alarm_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
@@ -220,32 +228,123 @@ static LRESULT CALLBACK alarm_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, msg, w, l);
 }
 
-static volatile LONG open_calendar, open_alarm;
+static volatile LONG open_alarm;
 
-static DWORD WINAPI calendar(void *unused) {
-    (void)unused;
-    load_controls();
-    HWND h = open_window(L"bc_calendar", L"Calendar", calendar_proc, 10, 10);
+// The calendar window; its thread lives while the calendar is shown.
+static volatile LONG calendar_running;
+static HWND volatile calendar_window;
+
+static void remember(const wchar_t *key, int value) {
+    wchar_t text[16];
+    wsprintfW(text, L"%d", value);
+    WritePrivateProfileStringW(L"calendar", key, text, layout);
+}
+
+// Centred under the clock, or above it where the screen ends.
+static void dock(HWND h) {
+    RECT c, r;
+    if (!GetWindowRect(anchor, &c) || !GetWindowRect(h, &r)) return;
+    int w = r.right - r.left, tall = r.bottom - r.top;
+    MONITORINFO screen = {sizeof screen};
+    GetMonitorInfoW(MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST), &screen);
+    int x = c.left + (c.right - c.left - w) / 2, y = c.bottom;
+    if (y + tall > screen.rcWork.bottom) y = c.top - tall;
+    if (x + w > screen.rcWork.right) x = screen.rcWork.right - w;
+    if (x < screen.rcWork.left) x = screen.rcWork.left;
+    SetWindowPos(h, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void CALLBACK clock_moved(HWINEVENTHOOK hook, DWORD event, HWND h, LONG object, LONG child_id, DWORD thread, DWORD ms) {
+    (void)hook, (void)event, (void)child_id, (void)thread, (void)ms;
+    if (h == anchor && object == OBJID_WINDOW && calendar_window) dock(calendar_window);
+}
+
+static LRESULT CALLBACK calendar_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    // Closed by its own button or Esc: stays closed at the next start.
+    if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == IDCANCEL)) {
+        shown = 0;
+        remember(L"shown", 0);
+        DestroyWindow(h);
+        return 0;
+    }
+    if (msg == WM_APP) { DestroyWindow(h); return 0; }  // from the menu
+    if (msg == WM_EXITSIZEMOVE) {
+        RECT r;
+        GetWindowRect(h, &r);
+        remember(L"x", r.left);
+        remember(L"y", r.top);
+        return 0;
+    }
+    return DefWindowProcW(h, msg, w, l);
+}
+
+static void show_calendar(void) {
+    int docked = attached;
+    WNDCLASSW c = {0};
+    c.lpfnWndProc = calendar_proc;
+    c.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    c.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    c.lpszClassName = L"bc_calendar";
+    RegisterClassW(&c);
+    DWORD style = docked ? WS_POPUP | WS_BORDER : WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    DWORD ex = WS_EX_TOOLWINDOW | (docked ? 0 : WS_EX_TOPMOST);
+    // Owned by the clock when docked, so it shares the clock's "Always on top".
+    HWND h = CreateWindowExW(ex, L"bc_calendar", L"Calendar", style, 0, 0, 10, 10, docked ? anchor : NULL, NULL, NULL, NULL);
+    if (!h) { shown = 0; return; }
     HWND month = CreateWindowExW(0, MONTHCAL_CLASSW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 10, 10, h, NULL, NULL, NULL);
     HFONT f = font();
     SendMessageW(month, WM_SETFONT, (WPARAM)f, TRUE);
     RECT need = {0};
     SendMessageW(month, MCM_GETMINREQRECT, 0, (LPARAM)&need);
     SetWindowPos(month, NULL, 0, 0, need.right, need.bottom, SWP_NOZORDER);
-    RECT window, client;
-    GetWindowRect(h, &window);
-    GetClientRect(h, &client);
-    int width = window.right - window.left - client.right + need.right;
-    int height = window.bottom - window.top - client.bottom + need.bottom;
-    MONITORINFO screen = {sizeof screen};
-    GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &screen);
-    int x = window.left + width > screen.rcWork.right ? screen.rcWork.right - width : window.left;
-    int y = window.top + height > screen.rcWork.bottom ? screen.rcWork.bottom - height : window.top;
-    SetWindowPos(h, NULL, x, y, width, height, SWP_NOZORDER);
-    serve(h);
+    AdjustWindowRectEx(&need, style, FALSE, ex);
+    SetWindowPos(h, NULL, 0, 0, need.right - need.left, need.bottom - need.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    HWINEVENTHOOK hook = NULL;
+    if (docked) {
+        dock(h);
+        hook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, NULL, clock_moved, GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+    } else {
+        // Where it was left; the first time, or off every screen, beside the clock.
+        RECT clock = {0};
+        GetWindowRect(anchor, &clock);
+        POINT at = {(LONG)(int)GetPrivateProfileIntW(L"calendar", L"x", clock.right + 8, layout),
+                    (LONG)(int)GetPrivateProfileIntW(L"calendar", L"y", clock.top, layout)};
+        POINT grip = {at.x + 40, at.y + 10};
+        if (!MonitorFromPoint(grip, MONITOR_DEFAULTTONULL)) at.x = at.y = 80;
+        SetWindowPos(h, NULL, at.x, at.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    calendar_window = h;
+    ShowWindow(h, SW_SHOWNOACTIVATE);
+    MSG m;
+    while (IsWindow(h) && GetMessageW(&m, NULL, 0, 0) > 0)
+        if (!IsDialogMessageW(h, &m)) TranslateMessage(&m), DispatchMessageW(&m);
+    calendar_window = NULL;
+    if (hook) UnhookWinEvent(hook);
     DeleteObject(f);
-    open_calendar = 0;
+}
+
+static DWORD WINAPI calendar(void *unused) {
+    (void)unused;
+    load_controls();
+    while (shown) show_calendar();  // again after attach or detach
+    calendar_running = 0;
     return 0;
+}
+
+static BOOL CALLBACK find_clock(HWND h, LPARAM l) {
+    wchar_t name[8];
+    if (GetClassNameW(h, name, 8) && !wcscmp(name, L"bpx")) {
+        *(HWND *)l = h;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+// Show the calendar if it should be and is not. Runs on the clock's thread.
+static void restore_calendar(void) {
+    if (!shown || calendar_running) return;
+    if (!anchor) EnumThreadWindows(GetCurrentThreadId(), find_clock, (LPARAM)&anchor);
+    if (anchor && !InterlockedExchange(&calendar_running, 1)) start(calendar, NULL);
 }
 
 static DWORD WINAPI new_alarm(void *unused) {
@@ -288,14 +387,22 @@ void agenda_menu(HMENU top) {
         AppendMenuW(one, MF_STRING, DELETE_ALARM + i, L"Delete");
         AppendMenuW(alarms, MF_POPUP, (UINT_PTR)one, label);
     }
-    AppendMenuW(top, MF_STRING, CALENDAR, L"Calendar");
+    AppendMenuW(top, MF_STRING | (shown ? MF_CHECKED : 0), CALENDAR, L"Calendar");
+    AppendMenuW(top, MF_STRING | (attached ? MF_CHECKED : 0), ATTACH, L"Attach calendar to clock");
     AppendMenuW(top, MF_POPUP, (UINT_PTR)alarms, L"Alarms");
 }
 
 // Act on a menu choice; 0 when it is not one of ours.
 int agenda_choose(uint32_t choice) {
     if (choice == CALENDAR) {
-        if (!InterlockedExchange(&open_calendar, 1)) start(calendar, NULL);
+        shown = !shown;
+        remember(L"shown", shown);
+        if (shown) restore_calendar();
+        else if (calendar_window) PostMessageW(calendar_window, WM_APP, 0, 0);
+    } else if (choice == ATTACH) {
+        attached = !attached;
+        remember(L"attached", attached);
+        if (calendar_window) PostMessageW(calendar_window, WM_APP, 0, 0);  // reopens
     } else if (choice == NEW_ALARM) {
         if (!InterlockedExchange(&open_alarm, 1)) start(new_alarm, NULL);
     } else if (choice >= DELETE_ALARM && choice < DELETE_ALARM + LIMIT) {

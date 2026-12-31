@@ -30,8 +30,8 @@ call clips to the buffer. Images you pass in are straight (not premultiplied) al
 
 One borderless, per-pixel-alpha window per process, dragged from anywhere.
 `bpx.Window` provides `open`, `present` (whole buffer in, changed rectangle
-shown), `wait` (sleeps; returns 0 on time out, else `CLOSE`, `MOVED` or `MENU`
-for a right click), `position`, `topmost`, `handle`, `now_ms` and `log_to`.
+shown), `wait` (sleeps; returns 0 on time out, else `CLOSE`, `MOVED`, `MENU`
+for a right click, or `APP` when `WM_APP` is posted to it), `position`, `topmost`, `handle`, `now_ms` and `log_to`.
 Fully transparent pixels let clicks through.
 
 ## Write a program
@@ -85,6 +85,8 @@ the web clock.
 Clock: run `bloodclock.exe [styles folder]`, drag to move, right-click for the
 menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `styles.txt` there names another styles folder.
 
+**Choose face...** shows a picture of every style, favorites first; click one and the clock changes. **Add to favorites** keeps it at the top.
+
 ## Speed
 
 Median on one desktop core, release build, 440x440 buffer:
@@ -106,5 +108,6 @@ Desktop text, widgets, pointer and keyboard events, resizable windows, Linux.
 ## Calendar and alarms (Windows)
 
 Right-click the clock: **Calendar** (click the month name to zoom out to years), **Alarms** to add or delete.
+The calendar sits under the clock and follows it; untick **Attach calendar to clock** to drag it anywhere.
 Alarms are lines of `%APPDATA%\bpx\alarms.txt` (`once 2027-01-02 14:00 text`, `daily 07:30 text`) and ring
 only while the clock runs; a one-time alarm missed while it was closed rings at the next start.
