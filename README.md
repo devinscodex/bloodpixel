@@ -85,7 +85,9 @@ the web clock.
 Clock: run `bloodclock.exe [styles folder]`, drag to move, right-click for the
 menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `styles.txt` there names another styles folder.
 
-**Choose face...** shows a picture of every style, favorites first; click one and the clock changes. **Add to favorites** keeps it at the top.
+**Size** sets the clock's width in pixels, the same for every face; the wheel over the clock does it in steps.
+
+**Choose face...** shows every style with its hands, under Favorites, BloodClock, Classic and All. A face whose ini starts `; Group: Name` gets a tab of its own. Click one and the clock changes; click its drop (or Ctrl+D) to keep it as a favorite; type to search.
 
 ## Speed
 
@@ -107,7 +109,7 @@ Desktop text, widgets, pointer and keyboard events, resizable windows, Linux.
 
 ## Calendar and alarms (Windows)
 
-Right-click the clock: **Calendar** (click the month name to zoom out to years), **Alarms** to add or delete.
+Right-click the clock: **Calendar**, **Alarms** to add or delete. In the calendar, the arrows or the wheel change month (double arrows: year) and clicking the title switches between one month and the whole year (also **Year calendar** in the menu); Home returns to today.
 The calendar sits under the clock and follows it; untick **Attach calendar to clock** to drag it anywhere.
 Alarms are lines of `%APPDATA%\bpx\alarms.txt` (`once 2027-01-02 14:00 text`, `daily 07:30 text`) and ring
 only while the clock runs; a one-time alarm missed while it was closed rings at the next start.

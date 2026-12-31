@@ -8,6 +8,6 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["clock_*"]
-        windows: Link { c_sources: ["menu.c", "agenda.c", "faces.c"], libs: ["user32", "gdi32"] }
+        windows: Link { c_sources: ["menu.c", "agenda.c", "faces.c", "theme.c"], libs: ["user32", "gdi32"] }
     }
 }

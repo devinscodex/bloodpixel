@@ -1,4 +1,4 @@
-// Calendar and alarms, in Windows' own controls. Alarms are lines of alarms.txt
+// Calendar and alarms. The calendar is drawn here, in the clock's colours. Alarms are lines of alarms.txt
 // beside the settings:
 //   once 2027-01-02 14:00 Message
 //   daily 07:30 Message
@@ -15,7 +15,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
-enum { CALENDAR = 40, NEW_ALARM = 41, ATTACH = 42, DELETE_ALARM = 50000, LIMIT = 64, TEXT = 128 };
+enum { CALENDAR = 40, NEW_ALARM = 41, ATTACH = 42, WHOLE_YEAR = 43, DELETE_ALARM = 50000, LIMIT = 64, TEXT = 128 };
 enum { DATE_ID = 100, TIME_ID, DAILY_ID, MESSAGE_ID };
 
 typedef struct {
@@ -240,18 +240,227 @@ static void remember(const wchar_t *key, int value) {
     WritePrivateProfileStringW(L"calendar", key, text, layout);
 }
 
-// Centred under the clock, or above it where the screen ends.
+// The month on show, and where the calendar's parts are.
+static int year, month;
+static volatile LONG whole_year;  // twelve months instead of one
+
+enum { HEAD = 40, DAYS = 22, ROWS = 6, MINI_W = 156, MINI_H = 138, EDGE = 12, YEAR_W = EDGE * 2 + MINI_W * 4, YEAR_H = HEAD + 14 + MINI_H * 3 };
+
+static void size_of(HWND h, int width, int *w, int *tall) {
+    (void)h;
+    if (whole_year) {
+        *w = scaled(YEAR_W), *tall = scaled(YEAR_H);
+        return;
+    }
+    if (width < scaled(252)) width = scaled(252);
+    if (width > scaled(420)) width = scaled(420);
+    *w = width;
+    *tall = scaled(HEAD + DAYS + 10) + ROWS * (width / 9);
+}
+
+// Rounded corners at the window's present size.
+static void shape(HWND h, int w, int tall) {
+    SetWindowRgn(h, CreateRoundRectRgn(0, 0, w + 1, tall + 1, scaled(22), scaled(22)), TRUE);
+}
+
+// Centred under the clock, as wide as it within reason, or above it where the
+// screen ends.
 static void dock(HWND h) {
-    RECT c, r;
-    if (!GetWindowRect(anchor, &c) || !GetWindowRect(h, &r)) return;
-    int w = r.right - r.left, tall = r.bottom - r.top;
+    RECT c;
+    if (!GetWindowRect(anchor, &c)) return;
+    int w, tall;
+    size_of(h, c.right - c.left, &w, &tall);
     MONITORINFO screen = {sizeof screen};
     GetMonitorInfoW(MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST), &screen);
-    int x = c.left + (c.right - c.left - w) / 2, y = c.bottom;
-    if (y + tall > screen.rcWork.bottom) y = c.top - tall;
+    int x = c.left + (c.right - c.left - w) / 2, y = c.bottom + scaled(4);
+    if (y + tall > screen.rcWork.bottom) y = c.top - tall - scaled(4);
     if (x + w > screen.rcWork.right) x = screen.rcWork.right - w;
     if (x < screen.rcWork.left) x = screen.rcWork.left;
-    SetWindowPos(h, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT was;
+    GetWindowRect(h, &was);
+    SetWindowPos(h, NULL, x, y, w, tall, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (was.right - was.left != w || was.bottom - was.top != tall) shape(h, w, tall), InvalidateRect(h, NULL, FALSE);
+}
+
+static void turn_month(HWND h, int by) {
+    if (whole_year) by *= by == 12 || by == -12 ? 10 : 12;  // years, or decades
+    int m = year * 12 + month - 1 + by;
+    year = m / 12;
+    month = m % 12 + 1;
+    InvalidateRect(h, NULL, FALSE);
+}
+
+static void today(HWND h) {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    year = t.wYear, month = t.wMonth;
+    InvalidateRect(h, NULL, FALSE);
+}
+
+static int weekday(int y, int m, int d) {  // 0 is Sunday
+    static const int shift[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+    if (m < 3) y--;
+    return (y + y / 4 - y / 100 + y / 400 + shift[m - 1] + d) % 7;
+}
+
+static int days_in(int y, int m) {
+    static const int n[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    return n[m - 1] + (m == 2 && (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)));
+}
+
+static void put(HDC dc, const wchar_t *s, int x, int y, int w, int tall, COLORREF color) {
+    RECT r = {x, y, x + w, y + tall};
+    SetTextColor(dc, color);
+    DrawTextW(dc, s, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
+// Header arrows, left to right: year back, month back, month on, year on.
+static int arrow_x(int i, int width) {
+    int at[] = {scaled(8), scaled(34), width - scaled(62), width - scaled(36)};
+    return at[i];
+}
+
+static void paint_year(HDC dc, HFONT serif, HFONT tiny, const SYSTEMTIME *now);
+
+static void paint_calendar(HWND h, HDC screen) {
+    RECT client;
+    GetClientRect(h, &client);
+    int width = client.right, cell = width / 9, left = (width - cell * 7) / 2;
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP back = CreateCompatibleBitmap(screen, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, back);
+    HBRUSH brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+    HPEN pen = SelectObject(dc, GetStockObject(DC_PEN));
+    SetBkMode(dc, TRANSPARENT);
+    SetDCBrushColor(dc, RGB(0x14, 0x09, 0x0A));
+    SetDCPenColor(dc, RGB(0x8A, 0x0E, 0x1A));
+    RoundRect(dc, 0, 0, client.right, client.bottom, scaled(22), scaled(22));
+    // A blood-red head with drops running off it.
+    SetDCBrushColor(dc, RGB(0x6E, 0x0A, 0x14));
+    SetDCPenColor(dc, RGB(0x6E, 0x0A, 0x14));
+    RoundRect(dc, 1, 1, client.right - 1, scaled(HEAD), scaled(20), scaled(20));
+    Rectangle(dc, 1, scaled(HEAD) / 2, client.right - 1, scaled(HEAD));
+    static const int drip[][3] = {{9, 5, 9}, {23, 3, 5}, {41, 6, 13}, {58, 3, 4}, {77, 5, 10}, {91, 3, 7}};
+    for (int i = 0; i < 6; i++) {
+        int x = width * drip[i][0] / 100, w = scaled(drip[i][1]), len = scaled(drip[i][2]);
+        RoundRect(dc, x, scaled(HEAD) - w, x + w, scaled(HEAD) + len, w, w);
+    }
+    HFONT serif = CreateFontW(-scaled(17), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
+    HFONT plain = CreateFontW(-scaled(13), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
+    HFONT first = SelectObject(dc, serif);
+    wchar_t text[64];
+    SYSTEMTIME shown_month = {(WORD)year, (WORD)month, 0, 1};
+    if (whole_year) wsprintfW(text, L"%d", year);
+    else GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &shown_month, L"MMMM yyyy", text, 64, NULL);
+    COLORREF bone = RGB(0xF2, 0xE6, 0xD2);
+    put(dc, text, 0, 0, width, scaled(HEAD), bone);
+    static const wchar_t *const arrows[] = {L"\x00AB", L"\x2039", L"\x203A", L"\x00BB"};
+    for (int i = 0; i < 4; i++) put(dc, arrows[i], arrow_x(i, width), 0, scaled(26), scaled(HEAD) - scaled(3), bone);
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    if (whole_year) {
+        HFONT tiny = CreateFontW(-scaled(11), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
+        paint_year(dc, plain, tiny, &now);
+        SelectObject(dc, plain);
+        DeleteObject(tiny);
+        goto done;
+    }
+    SelectObject(dc, plain);
+    static const wchar_t *const day[] = {L"Su", L"Mo", L"Tu", L"We", L"Th", L"Fr", L"Sa"};
+    int top = scaled(HEAD + 8);
+    for (int i = 0; i < 7; i++) put(dc, day[i], left + i * cell, top, cell, scaled(DAYS), RGB(0xC8, 0x3A, 0x44));
+    top += scaled(DAYS);
+    int start = weekday(year, month, 1), length = days_in(year, month);
+    int before = days_in(month == 1 ? year - 1 : year, month == 1 ? 12 : month - 1);
+    for (int i = 0; i < ROWS * 7; i++) {
+        int d = i - start + 1, mine = d >= 1 && d <= length;
+        int x = left + i % 7 * cell, y = top + i / 7 * cell;
+        int is_today = mine && d == now.wDay && month == now.wMonth && year == now.wYear;
+        if (is_today) {  // today sits on a drop of blood
+            int cx = x + cell / 2, cy = y + cell / 2 + cell / 14, r = cell * 9 / 20;
+            SetDCBrushColor(dc, RGB(0xC4, 0x14, 0x22));
+            SetDCPenColor(dc, RGB(0xC4, 0x14, 0x22));
+            POINT tip[3] = {{cx, cy - r * 8 / 5}, {cx + r * 4 / 5, cy - r / 2}, {cx - r * 4 / 5, cy - r / 2}};
+            Polygon(dc, tip, 3);
+            Ellipse(dc, cx - r, cy - r, cx + r + 1, cy + r + 1);
+        }
+        wsprintfW(text, L"%d", d < 1 ? before + d : d > length ? d - length : d);
+        put(dc, text, x, y + (is_today ? cell / 14 : 0), cell, cell, is_today ? RGB(255, 255, 255) : mine ? RGB(0xE8, 0xDC, 0xC8) : RGB(0x60, 0x44, 0x40));
+    }
+done:
+    if (!attached) put(dc, L"\x00D7", width - scaled(26), client.bottom - scaled(22), scaled(20), scaled(18), RGB(0x8F, 0x7B, 0x72));
+    BitBlt(screen, 0, 0, client.right, client.bottom, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, first);
+    DeleteObject(serif);
+    DeleteObject(plain);
+    SelectObject(dc, pen);
+    SelectObject(dc, brush);
+    SelectObject(dc, old);
+    DeleteObject(back);
+    DeleteDC(dc);
+}
+
+// Where mini month `m` (0 to 11) sits.
+static RECT mini(int m) {
+    RECT r;
+    r.left = scaled(EDGE) + m % 4 * scaled(MINI_W);
+    r.top = scaled(HEAD + 12) + m / 4 * scaled(MINI_H);
+    r.right = r.left + scaled(MINI_W);
+    r.bottom = r.top + scaled(MINI_H);
+    return r;
+}
+
+static void paint_year(HDC dc, HFONT serif, HFONT tiny, const SYSTEMTIME *now) {
+    for (int m = 0; m < 12; m++) {
+        RECT r = mini(m);
+        SYSTEMTIME first = {(WORD)year, (WORD)(m + 1), 0, 1};
+        wchar_t text[64];
+        GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &first, L"MMMM", text, 64, NULL);
+        SelectObject(dc, serif);
+        int this_month = m + 1 == now->wMonth && year == now->wYear;
+        put(dc, text, r.left, r.top, r.right - r.left, scaled(22), this_month ? RGB(0xF0, 0x3A, 0x46) : RGB(0xC8, 0x3A, 0x44));
+        SelectObject(dc, tiny);
+        int cell = scaled(20), tall = scaled(18), left = r.left + (r.right - r.left - cell * 7) / 2;
+        int start = weekday(year, m + 1, 1), length = days_in(year, m + 1);
+        for (int d = 1; d <= length; d++) {
+            int i = start + d - 1, x = left + i % 7 * cell, y = r.top + scaled(24) + i / 7 * tall;
+            int is_today = this_month && d == now->wDay;
+            if (is_today) {
+                SetDCBrushColor(dc, RGB(0xC4, 0x14, 0x22));
+                SetDCPenColor(dc, RGB(0xC4, 0x14, 0x22));
+                Ellipse(dc, x + 1, y, x + cell, y + tall + 1);
+            }
+            wsprintfW(text, L"%d", d);
+            put(dc, text, x, y, cell, tall, is_today ? RGB(255, 255, 255) : i % 7 == 0 || i % 7 == 6 ? RGB(0x9C, 0x84, 0x7A) : RGB(0xE8, 0xDC, 0xC8));
+        }
+    }
+}
+
+// Switch between one month and twelve, keeping the window on screen.
+static void reshape(HWND h) {
+    if (attached) dock(h);
+    else {
+        RECT r;
+        GetWindowRect(h, &r);
+        int w, tall;
+        size_of(h, scaled(288), &w, &tall);
+        MONITORINFO screen = {sizeof screen};
+        GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &screen);
+        if (r.left + w > screen.rcWork.right) r.left = screen.rcWork.right - w;
+        if (r.top + tall > screen.rcWork.bottom) r.top = screen.rcWork.bottom - tall;
+        SetWindowPos(h, NULL, r.left, r.top, w, tall, SWP_NOZORDER | SWP_NOACTIVATE);
+        shape(h, w, tall);
+    }
+    InvalidateRect(h, NULL, FALSE);
+}
+
+// Which header arrow is at a client point, or -1.
+static int arrow_at(HWND h, int x, int y) {
+    RECT client;
+    GetClientRect(h, &client);
+    for (int i = 0; i < 4; i++)
+        if (y < scaled(HEAD) && x >= arrow_x(i, client.right) && x < arrow_x(i, client.right) + scaled(26)) return i;
+    return -1;
 }
 
 static void CALLBACK clock_moved(HWINEVENTHOOK hook, DWORD event, HWND h, LONG object, LONG child_id, DWORD thread, DWORD ms) {
@@ -259,21 +468,68 @@ static void CALLBACK clock_moved(HWINEVENTHOOK hook, DWORD event, HWND h, LONG o
     if (h == anchor && object == OBJID_WINDOW && calendar_window) dock(calendar_window);
 }
 
+// Closed from the calendar itself: stays closed at the next start.
+static void dismiss(HWND h) {
+    shown = 0;
+    remember(L"shown", 0);
+    DestroyWindow(h);
+}
+
 static LRESULT CALLBACK calendar_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
-    // Closed by its own button or Esc: stays closed at the next start.
-    if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == IDCANCEL)) {
-        shown = 0;
-        remember(L"shown", 0);
-        DestroyWindow(h);
+    int x = (short)LOWORD(l), y = (short)HIWORD(l);
+    switch (msg) {
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        paint_calendar(h, dc);
+        EndPaint(h, &ps);
         return 0;
     }
-    if (msg == WM_APP) { DestroyWindow(h); return 0; }  // from the menu
-    if (msg == WM_EXITSIZEMOVE) {
+    case WM_PRINTCLIENT: paint_calendar(h, (HDC)w); return 0;
+    case WM_NCHITTEST: {  // detached, it is dragged by its head
+        POINT p = {x, y};
+        ScreenToClient(h, &p);
+        return !attached && p.y < scaled(HEAD) && arrow_at(h, p.x, p.y) < 0 ? HTCAPTION : HTCLIENT;
+    }
+    case WM_LBUTTONUP: {
+        RECT client;
+        GetClientRect(h, &client);
+        int arrow = arrow_at(h, x, y);
+        static const int step[] = {-12, -1, 1, 12};
+        if (arrow >= 0) turn_month(h, step[arrow]);
+        else if (!attached && x > client.right - scaled(28) && y > client.bottom - scaled(24)) dismiss(h);
+        else if (y < scaled(HEAD)) whole_year = !whole_year, reshape(h);
+        else if (whole_year) {
+            for (int m = 0; m < 12; m++) {
+                RECT r = mini(m);
+                POINT p = {x, y};
+                if (PtInRect(&r, p)) month = m + 1, whole_year = 0, reshape(h);
+            }
+        }
+        return 0;
+    }
+    case WM_LBUTTONDBLCLK: SendMessageW(h, WM_LBUTTONUP, w, l); return 0;
+    case WM_MOUSEWHEEL: turn_month(h, GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1); return 0;
+    case WM_KEYDOWN:
+        if (w == VK_ESCAPE) dismiss(h);
+        else if (w == VK_LEFT) turn_month(h, -1);
+        else if (w == VK_RIGHT) turn_month(h, 1);
+        else if (w == VK_HOME) today(h);
+        else if (w == 'Y') whole_year = !whole_year, reshape(h);
+        return 0;
+    case WM_CLOSE: dismiss(h); return 0;
+    case WM_APP:  // from the menu: close, or take up the other view
+        if (w) reshape(h);
+        else DestroyWindow(h);
+        return 0;
+    case WM_EXITSIZEMOVE: {
         RECT r;
         GetWindowRect(h, &r);
         remember(L"x", r.left);
         remember(L"y", r.top);
         return 0;
+    }
     }
     return DefWindowProcW(h, msg, w, l);
 }
@@ -281,24 +537,18 @@ static LRESULT CALLBACK calendar_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
 static void show_calendar(void) {
     int docked = attached;
     WNDCLASSW c = {0};
+    c.style = CS_DBLCLKS;
     c.lpfnWndProc = calendar_proc;
     c.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    c.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     c.lpszClassName = L"bc_calendar";
     RegisterClassW(&c);
-    DWORD style = docked ? WS_POPUP | WS_BORDER : WS_POPUP | WS_CAPTION | WS_SYSMENU;
     DWORD ex = WS_EX_TOOLWINDOW | (docked ? 0 : WS_EX_TOPMOST);
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    year = now.wYear, month = now.wMonth;
     // Owned by the clock when docked, so it shares the clock's "Always on top".
-    HWND h = CreateWindowExW(ex, L"bc_calendar", L"Calendar", style, 0, 0, 10, 10, docked ? anchor : NULL, NULL, NULL, NULL);
+    HWND h = CreateWindowExW(ex, L"bc_calendar", L"Calendar", WS_POPUP, 0, 0, 10, 10, docked ? anchor : NULL, NULL, NULL, NULL);
     if (!h) { shown = 0; return; }
-    HWND month = CreateWindowExW(0, MONTHCAL_CLASSW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 10, 10, h, NULL, NULL, NULL);
-    HFONT f = font();
-    SendMessageW(month, WM_SETFONT, (WPARAM)f, TRUE);
-    RECT need = {0};
-    SendMessageW(month, MCM_GETMINREQRECT, 0, (LPARAM)&need);
-    SetWindowPos(month, NULL, 0, 0, need.right, need.bottom, SWP_NOZORDER);
-    AdjustWindowRectEx(&need, style, FALSE, ex);
-    SetWindowPos(h, NULL, 0, 0, need.right - need.left, need.bottom - need.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     HWINEVENTHOOK hook = NULL;
     if (docked) {
         dock(h);
@@ -311,21 +561,21 @@ static void show_calendar(void) {
                     (LONG)(int)GetPrivateProfileIntW(L"calendar", L"y", clock.top, layout)};
         POINT grip = {at.x + 40, at.y + 10};
         if (!MonitorFromPoint(grip, MONITOR_DEFAULTTONULL)) at.x = at.y = 80;
-        SetWindowPos(h, NULL, at.x, at.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        int wide_by, tall;
+        size_of(h, scaled(288), &wide_by, &tall);
+        SetWindowPos(h, NULL, at.x, at.y, wide_by, tall, SWP_NOZORDER | SWP_NOACTIVATE);
+        shape(h, wide_by, tall);
     }
     calendar_window = h;
     ShowWindow(h, SW_SHOWNOACTIVATE);
     MSG m;
-    while (IsWindow(h) && GetMessageW(&m, NULL, 0, 0) > 0)
-        if (!IsDialogMessageW(h, &m)) TranslateMessage(&m), DispatchMessageW(&m);
+    while (IsWindow(h) && GetMessageW(&m, NULL, 0, 0) > 0) TranslateMessage(&m), DispatchMessageW(&m);
     calendar_window = NULL;
     if (hook) UnhookWinEvent(hook);
-    DeleteObject(f);
 }
 
 static DWORD WINAPI calendar(void *unused) {
     (void)unused;
-    load_controls();
     while (shown) show_calendar();  // again after attach or detach
     calendar_running = 0;
     return 0;
@@ -388,6 +638,7 @@ void agenda_menu(HMENU top) {
         AppendMenuW(alarms, MF_POPUP, (UINT_PTR)one, label);
     }
     AppendMenuW(top, MF_STRING | (shown ? MF_CHECKED : 0), CALENDAR, L"Calendar");
+    AppendMenuW(top, MF_STRING | (shown && whole_year ? MF_CHECKED : 0), WHOLE_YEAR, L"Year calendar");
     AppendMenuW(top, MF_STRING | (attached ? MF_CHECKED : 0), ATTACH, L"Attach calendar to clock");
     AppendMenuW(top, MF_POPUP, (UINT_PTR)alarms, L"Alarms");
 }
@@ -399,6 +650,12 @@ int agenda_choose(uint32_t choice) {
         remember(L"shown", shown);
         if (shown) restore_calendar();
         else if (calendar_window) PostMessageW(calendar_window, WM_APP, 0, 0);
+    } else if (choice == WHOLE_YEAR) {
+        whole_year = !(shown && whole_year);
+        shown = 1;
+        remember(L"shown", 1);
+        if (calendar_window) PostMessageW(calendar_window, WM_APP, 1, 0);
+        else restore_calendar();
     } else if (choice == ATTACH) {
         attached = !attached;
         remember(L"attached", attached);

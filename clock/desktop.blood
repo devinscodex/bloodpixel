@@ -19,13 +19,16 @@ const TOGGLE_SECONDS: u32 = 3u32
 const TOGGLE_DATE: u32 = 4u32
 const STYLE: u32 = 5u32
 const TOGGLE_TOP: u32 = 6u32
-/// Plus the zoom percentage.
-const ZOOM: u32 = 1000u32
+/// Plus the clock's size in pixels.
+const SIZE: u32 = 1000u32
 const MOVED: u32 = 2u32
 const BAR: u64 = 24u64
 
 struct Settings {
     style: str
+    /// The clock's width in pixels, whatever the face; 0 until first known.
+    size: u32
+    /// The old setting, a percentage of the dial's own size.
     zoom: u32
     seconds: bool
     date: bool
@@ -39,6 +42,7 @@ fn load_settings(path: str) -> Settings needs { bpx.System } {
     let zoom = ini_number(text, "zoom") ?? 140u64
     Settings {
         style: ini_value(text, "style") ?? "arne167"
+        size: std.num.min(ini_number(text, "size") ?? 0u64, 1200u64).to_u32()
         zoom: std.num.max(std.num.min(zoom, 400u64), 25u64).to_u32()
         seconds: (ini_number(text, "seconds") ?? 1u64) != 0u64
         date: (ini_number(text, "date") ?? 0u64) != 0u64
@@ -50,7 +54,7 @@ fn load_settings(path: str) -> Settings needs { bpx.System } {
 }
 
 fn save_settings(dir: str, s: Settings) needs { bpx.System } {
-    let text = "style=${s.style}\nzoom=${s.zoom}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\ntop=${if s.top { 1u32 } else { 0u32 }}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
+    let text = "style=${s.style}\nsize=${s.size}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\ntop=${if s.top { 1u32 } else { 0u32 }}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
     let bytes = std.bytes.of_str(text)
     let path = std.bytes.of_str("$dir/clock.ini")
     bpx.System.file_write(path.view_of(), bytes.view_of())
@@ -86,7 +90,8 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
     // A style that does not load is never kept.
     let good = "arne167"
     let tried = 0u32
-    // One pass per style, zoom or date change.
+    let shown_side = 0u64
+    // One pass per style, size or date change.
     while true {
         let .Some(style) = load_style(presets, s.style) else {
             if s.style != good {
@@ -108,9 +113,17 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
         }
         good = s.style.clone()
         let large = style.dial.w.to_f32().max(style.dial.h.to_f32())
-        let k = s.zoom.to_f32() / 100.0
-        let side = std.num.max(std.num.min((large * k + 0.5).to_u64(), 2048u64), 32u64)
-        k = side.to_f32() / large
+        if s.size == 0u32 { s.size = (large * s.zoom.to_f32() / 100.0).to_u32() }
+        let side = std.num.max(std.num.min(s.size.to_u64(), 1200u64), 96u64)
+        s.size = side.to_u32()
+        let k = side.to_f32() / large
+        // Resizing keeps the middle where it is.
+        if shown_side != 0u64 && shown_side != side {
+            let by = (shown_side.to_i32() - side.to_i32()) / 2i32
+            s.x += by
+            s.y += by
+        }
+        shown_side = side
         let height = side + if s.date { BAR } else { 0u64 }
         if bpx.Window.open(side.to_u32(), height.to_u32(), s.x, s.y) == 0u32 {
             Menu.fail()
@@ -163,13 +176,17 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
             event = bpx.Window.wait(period - ms % period)
             if event == bpx.MENU {
                 let name = std.bytes.of_str(s.style)
-                event = Menu.menu(bpx.Window.handle(), s.zoom, flags, name.view_of())
+                event = Menu.menu(bpx.Window.handle(), s.size, flags, name.view_of())
             } else if event == bpx.CLOSE {
                 event = QUIT
             } else if event == bpx.MOVED {
                 event = MOVED
             } else if event == bpx.APP {
                 event = STYLE  // picked in the face window
+            } else if event == bpx.WHEEL_UP {
+                event = SIZE + std.num.min(s.size * 11u32 / 10u32, 1200u32)
+            } else if event == bpx.WHEEL_DOWN {
+                event = SIZE + std.num.max(s.size * 10u32 / 11u32, 96u32)
             }
         }
         if event == QUIT { break }
@@ -177,7 +194,7 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
         if event == TOGGLE_SECONDS { s.seconds = !s.seconds }
         if event == TOGGLE_DATE { s.date = !s.date }
         if event == TOGGLE_TOP { s.top = !s.top }
-        if event >= ZOOM { s.zoom = event - ZOOM }
+        if event >= SIZE { s.size = event - SIZE }
         if event == STYLE {
             let name: Vec<u8> = std.Vec.filled(1024u64, 0u8)
             let n = Menu.chosen(mut name)

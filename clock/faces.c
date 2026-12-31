@@ -1,27 +1,26 @@
-// The face picker: a thumbnail of every style, favorites first. Choosing one
-// changes the clock at once. GDI+ and the common controls load on first use.
+// The face gallery: every style with its hands at 10:09, in the colours of the
+// clock. Tabs, type-to-search, a drop on each card for favorites; choosing a
+// face changes the clock at once. GDI+ loads on first use.
 #define WIN32_LEAN_AND_MEAN
 #define UNICODE
 #define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
-#include <commctrl.h>
+#include <windowsx.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
 
-enum { FAVORITE_ID = 100, LIST_ID };
-enum { FAVORITES, OURS, OTHERS };
-enum { WIDTH = 660, HEIGHT = 540, THUMB = 96 };
-
 void load_controls(void);
 int scaled(int v);
-HFONT font(void);
-HWND child(HWND parent, const wchar_t *kind, const wchar_t *text, DWORD style, int id, int x, int y, int w, int h, HFONT f);
-HWND open_window(const wchar_t *kind, const wchar_t *title, WNDPROC proc, int w, int h);
-void serve(HWND h);
 
 extern wchar_t presets[MAX_PATH], favorites[MAX_PATH], current[MAX_PATH], chosen[MAX_PATH];
+
+// Palette, as 0xRRGGBB.
+enum { BLACK = 0x110809, CARD = 0x1D0D0F, HOVER = 0x2C1215, CRIMSON = 0xB3121F, DEEP = 0x5E0A12, BONE = 0xE8DCC8, ASH = 0x8F7B72 };
+#define RGB_OF(c) RGB(((c) >> 16) & 255, ((c) >> 8) & 255, (c) & 255)
+#define ARGB(a, c) (((DWORD)(a) << 24) | (c))
 
 static wchar_t (*names)[MAX_PATH];
 static uint32_t count;
@@ -64,6 +63,15 @@ static void list_styles(void) {
         }
 }
 
+// The style at `index` in name order, as UTF-8; 0 past the last.
+uint32_t clock_style_at(uint32_t index, uint8_t *out, size_t n) {
+    list_styles();
+    int bytes = index < count ? WideCharToMultiByte(CP_UTF8, 0, names[index], -1, (char *)out, (int)n, NULL, NULL) : 0;
+    free(names);
+    names = NULL;
+    return bytes > 0 ? (uint32_t)bytes - 1 : 0;
+}
+
 static int is_favorite(const wchar_t *name) {
     FILE *file = _wfopen(favorites, L"r, ccs=UTF-8");
     if (!file) return 0;
@@ -96,63 +104,123 @@ static void set_favorite(const wchar_t *name, int on) {
     fclose(file);
 }
 
-static int ours(const wchar_t *name) { return !_wcsnicmp(name, L"bk-", 3); }
-
-// "bk-sounding-chart" reads "Sounding Chart"; other names are shown as they are.
-static void title(const wchar_t *name, wchar_t out[MAX_PATH]) {
-    if (!ours(name)) {
-        lstrcpynW(out, name, MAX_PATH);
-        return;
-    }
-    lstrcpynW(out, name + 3, MAX_PATH);
-    int first = 1;
-    for (wchar_t *c = out; *c; c++) {
-        if (*c == L'-') *c = L' ';
-        else if (first) *c = towupper(*c);
-        first = *c == L' ';
-    }
+// Dark, crimson title bar where Windows offers it.
+void blood_frame(HWND h) {
+    HMODULE lib = LoadLibraryW(L"dwmapi.dll");
+    HRESULT(WINAPI * set)(HWND, DWORD, const void *, DWORD) = lib ? (void *)GetProcAddress(lib, "DwmSetWindowAttribute") : NULL;
+    if (!set) return;
+    BOOL dark = TRUE;
+    COLORREF caption = RGB_OF(DEEP), text = RGB_OF(BONE), border = RGB_OF(CRIMSON);
+    set(h, 20, &dark, sizeof dark);
+    set(h, 34, &border, sizeof border);
+    set(h, 35, &caption, sizeof caption);
+    set(h, 36, &text, sizeof text);
 }
 
 // GDI+, through its flat interface.
-static struct {
-    int(WINAPI *startup)(ULONG_PTR *, const void *, void *);
-    int(WINAPI *from_file)(const wchar_t *, void **);
-    int(WINAPI *width)(void *, UINT *);
-    int(WINAPI *height)(void *, UINT *);
-    int(WINAPI *from_scan)(int, int, int, int, void *, void **);
-    int(WINAPI *graphics)(void *, void **);
-    int(WINAPI *interpolation)(void *, int);
-    int(WINAPI *clear)(void *, DWORD);
-    int(WINAPI *attributes)(void **);
-    int(WINAPI *color_key)(void *, int, BOOL, DWORD, DWORD);
-    int(WINAPI *draw)(void *, void *, int, int, int, int, int, int, int, int, int, void *, void *, void *);
-    int(WINAPI *to_bitmap)(void *, HBITMAP *, DWORD);
-    int(WINAPI *delete_graphics)(void *);
-    int(WINAPI *dispose)(void *);
-    int(WINAPI *dispose_attributes)(void *);
-} gp;
+#define GP(X) \
+    X(startup, GdiplusStartup, (ULONG_PTR *, const void *, void *)) \
+    X(from_file, GdipCreateBitmapFromFile, (const wchar_t *, void **)) \
+    X(from_scan, GdipCreateBitmapFromScan0, (int, int, int, int, void *, void **)) \
+    X(width, GdipGetImageWidth, (void *, UINT *)) \
+    X(height, GdipGetImageHeight, (void *, UINT *)) \
+    X(of_image, GdipGetImageGraphicsContext, (void *, void **)) \
+    X(of_dc, GdipCreateFromHDC, (HDC, void **)) \
+    X(smoothing, GdipSetSmoothingMode, (void *, int)) \
+    X(interpolation, GdipSetInterpolationMode, (void *, int)) \
+    X(offset, GdipSetPixelOffsetMode, (void *, int)) \
+    X(move, GdipTranslateWorldTransform, (void *, float, float, int)) \
+    X(turn, GdipRotateWorldTransform, (void *, float, int)) \
+    X(reset, GdipResetWorldTransform, (void *)) \
+    X(image, GdipDrawImageRect, (void *, void *, float, float, float, float)) \
+    X(keyed, GdipDrawImageRectRectI, (void *, void *, int, int, int, int, int, int, int, int, int, void *, void *, void *)) \
+    X(attributes, GdipCreateImageAttributes, (void **)) \
+    X(color_key, GdipSetImageAttributesColorKeys, (void *, int, BOOL, DWORD, DWORD)) \
+    X(dispose_attributes, GdipDisposeImageAttributes, (void *)) \
+    X(pen, GdipCreatePen1, (DWORD, float, int, void **)) \
+    X(caps, GdipSetPenLineCap197819, (void *, int, int, int)) \
+    X(line, GdipDrawLine, (void *, void *, float, float, float, float)) \
+    X(delete_pen, GdipDeletePen, (void *)) \
+    X(brush, GdipCreateSolidFill, (DWORD, void **)) \
+    X(delete_brush, GdipDeleteBrush, (void *)) \
+    X(path, GdipCreatePath, (int, void **)) \
+    X(arc, GdipAddPathArcI, (void *, int, int, int, int, float, float)) \
+    X(bezier, GdipAddPathBezierI, (void *, int, int, int, int, int, int, int, int)) \
+    X(close, GdipClosePathFigure, (void *)) \
+    X(fill_path, GdipFillPath, (void *, void *, void *)) \
+    X(draw_path, GdipDrawPath, (void *, void *, void *)) \
+    X(delete_path, GdipDeletePath, (void *)) \
+    X(fill_box, GdipFillRectangleI, (void *, void *, int, int, int, int)) \
+    X(fill_oval, GdipFillEllipseI, (void *, void *, int, int, int, int)) \
+    X(delete_graphics, GdipDeleteGraphics, (void *)) \
+    X(dispose, GdipDisposeImage, (void *))
+
+#define MEMBER(field, symbol, args) int(WINAPI *field) args;
+static struct { GP(MEMBER) } gp;
 
 static int load_gdiplus(void) {
     static int ready;
     if (ready) return 1;
     HMODULE lib = LoadLibraryW(L"gdiplus.dll");
     if (!lib) return 0;
-    static const char *const symbols[] = {"GdiplusStartup", "GdipCreateBitmapFromFile", "GdipGetImageWidth", "GdipGetImageHeight",
-        "GdipCreateBitmapFromScan0", "GdipGetImageGraphicsContext", "GdipSetInterpolationMode", "GdipGraphicsClear",
-        "GdipCreateImageAttributes", "GdipSetImageAttributesColorKeys", "GdipDrawImageRectRectI", "GdipCreateHBITMAPFromBitmap",
-        "GdipDeleteGraphics", "GdipDisposeImage", "GdipDisposeImageAttributes"};
-    FARPROC *slot = (FARPROC *)&gp;
-    for (int i = 0; i < (int)(sizeof symbols / sizeof *symbols); i++)
-        if (!(slot[i] = GetProcAddress(lib, symbols[i]))) return 0;
+#define LOAD(field, symbol, args) if (!(gp.field = (void *)GetProcAddress(lib, #symbol))) return 0;
+    GP(LOAD)
     struct { UINT32 version; void *log; BOOL a, b; } in = {1, NULL, FALSE, FALSE};
     ULONG_PTR token;
     ready = !gp.startup(&token, &in, NULL);
     return ready;
 }
 
-// The style's dial, `side` pixels square, on the list's background.
-static HBITMAP thumbnail(const wchar_t *name, int side) {
-    wchar_t file[MAX_PATH * 2 + 8];
+// Value of `key` as a number, or `other`; comments start at `;`.
+static double ini_number(const wchar_t *ini, const wchar_t *key, double other) {
+    wchar_t value[64];
+    if (!GetPrivateProfileStringW(L"Settings", key, L"", value, 64, ini)) return other;
+    wchar_t *end;
+    unsigned long n = wcstoul(value, &end, 0);
+    return end == value ? other : (double)n;
+}
+
+static void draw_hand(void *g, const wchar_t *ini, const wchar_t *hand, double side, double k, float cx, float cy, double turn, double length, double width) {
+    wchar_t key[32], file[MAX_PATH], full[MAX_PATH * 2];
+    wsprintfW(key, L"%sPNG", hand);
+    GetPrivateProfileStringW(L"Settings", key, L"", file, MAX_PATH, ini);
+    wchar_t *comment = wcschr(file, L';');
+    if (comment) *comment = 0;
+    for (size_t n = wcslen(file); n && iswspace(file[n - 1]); n--) file[n - 1] = 0;
+    if (file[0] && !wcschr(file, L'/') && !wcschr(file, L'\\')) {
+        void *art = NULL;
+        UINT w = 0, h = 0;
+        swprintf(full, MAX_PATH * 2, L"%ls\\%ls", presets, file);
+        if (!gp.from_file(full, &art) && !gp.width(art, &w) && !gp.height(art, &h)) {
+            wsprintfW(key, L"%sPNGCenterDist", hand);
+            double ax = w / 2.0 - ini_number(ini, key, ((double)w - h) / 2.0);
+            gp.move(g, cx, cy, 0);
+            gp.turn(g, (float)((turn - 0.25) * 360.0), 0);
+            gp.image(g, art, (float)(-ax * k), (float)(-(h / 2.0) * k), (float)(w * k), (float)(h * k));
+            gp.reset(g);
+        }
+        if (art) gp.dispose(art);
+        return;
+    }
+    wsprintfW(key, L"%sColor", hand);
+    unsigned long bgr = (unsigned long)ini_number(ini, key, 0);
+    wsprintfW(key, L"%sLength", hand);
+    double reach = ini_number(ini, key, side * length);
+    wsprintfW(key, L"%sLap", hand);
+    double lap = ini_number(ini, key, 0);
+    wsprintfW(key, L"%sWidth", hand);
+    double thick = ini_number(ini, key, width) * k;
+    void *pen = NULL;
+    double s = sin(turn * 6.283185307), c = cos(turn * 6.283185307);
+    gp.pen(0xFF000000u | ((bgr & 0xFF) << 16) | (bgr & 0xFF00) | ((bgr >> 16) & 0xFF), (float)(thick < 1 ? 1 : thick), 2, &pen);
+    gp.caps(pen, 2, 2, 0);
+    gp.line(g, pen, (float)(cx - s * lap * k), (float)(cy + c * lap * k), (float)(cx + s * reach * k), (float)(cy - c * reach * k));
+    gp.delete_pen(pen);
+}
+
+// The style's dial with its hands at 10:09:36, `side` pixels square.
+static void *thumbnail(const wchar_t *name, int side) {
+    wchar_t file[MAX_PATH * 2 + 8], ini[MAX_PATH * 2 + 8];
     void *image = NULL, *canvas = NULL, *g = NULL, *keys = NULL;
     int bmp = 0;
     swprintf(file, MAX_PATH * 2 + 8, L"%ls\\%ls.png", presets, name);
@@ -160,162 +228,566 @@ static HBITMAP thumbnail(const wchar_t *name, int side) {
         swprintf(file, MAX_PATH * 2 + 8, L"%ls\\%ls.bmp", presets, name);
         bmp = 1;
     }
-    HBITMAP out = NULL;
-    COLORREF window = GetSysColor(COLOR_WINDOW);
-    DWORD back = 0xFF000000u | (GetRValue(window) << 16) | (GetGValue(window) << 8) | GetBValue(window);
+    swprintf(ini, MAX_PATH * 2 + 8, L"%ls\\%ls.ini", presets, name);
     if (gp.from_scan(side, side, 0, 0x26200A /* 32bpp ARGB */, NULL, &canvas)) return NULL;
-    gp.graphics(canvas, &g);
-    gp.clear(g, back);
+    gp.of_image(canvas, &g);
     UINT w = 0, h = 0;
     if (!gp.from_file(file, &image) && !gp.width(image, &w) && !gp.height(image, &h) && w && h) {
         if (bmp) {  // the cut colour (BGR) is see-through
-            wchar_t ini[MAX_PATH * 2 + 8], value[32];
-            swprintf(ini, MAX_PATH * 2 + 8, L"%ls\\%ls.ini", presets, name);
-            GetPrivateProfileStringW(L"Settings", L"CutColor", L"255", value, 32, ini);
-            unsigned long bgr = wcstoul(value, NULL, 0);
+            unsigned long bgr = (unsigned long)ini_number(ini, L"CutColor", 255);
             DWORD cut = 0xFF000000u | ((bgr & 0xFF) << 16) | (bgr & 0xFF00) | ((bgr >> 16) & 0xFF);
             gp.attributes(&keys);
             gp.color_key(keys, 0, TRUE, cut, cut);
         }
+        double large = w > h ? w : h, k = side / large;
+        double left = (side - w * k) / 2.0, top = (side - h * k) / 2.0;
         gp.interpolation(g, bmp ? 5 /* nearest: no fringe of cut colour */ : 7 /* bicubic */);
-        UINT large = w > h ? w : h;
-        int dw = (int)((uint64_t)w * side / large), dh = (int)((uint64_t)h * side / large);
-        gp.draw(g, image, (side - dw) / 2, (side - dh) / 2, dw, dh, 0, 0, (int)w, (int)h, 2 /* pixels */, keys, NULL, NULL);
+        gp.offset(g, 4 /* half */);
+        gp.keyed(g, image, (int)left, (int)top, (int)(w * k), (int)(h * k), 0, 0, (int)w, (int)h, 2 /* pixels */, keys, NULL, NULL);
+        gp.interpolation(g, 7);
+        gp.smoothing(g, 4 /* anti-alias */);
+        if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) swprintf(ini, MAX_PATH * 2 + 8, L"%ls\\default.ini", presets);
+        float cx = (float)(left + ini_number(ini, L"CenterX", w / 2.0) * k), cy = (float)(top + ini_number(ini, L"CenterY", h / 2.0) * k);
+        draw_hand(g, ini, L"Hour", large, k, cx, cy, 10.15 / 12.0, 0.25, 3);
+        draw_hand(g, ini, L"Minute", large, k, cx, cy, 9.0 / 60.0, 0.35, 2);
+        draw_hand(g, ini, L"Second", large, k, cx, cy, 36.0 / 60.0, 0.38, 1);
     }
-    gp.to_bitmap(canvas, &out, back);
     if (keys) gp.dispose_attributes(keys);
     if (image) gp.dispose(image);
     gp.delete_graphics(g);
-    gp.dispose(canvas);
-    return out;
+    return canvas;
 }
 
-// Image lists, taken from the common controls load_controls brought in.
-static struct {
-    HIMAGELIST(WINAPI *create)(int, int, UINT, int, int);
-    int(WINAPI *add)(HIMAGELIST, HBITMAP, HBITMAP);
-    BOOL(WINAPI *destroy)(HIMAGELIST);
-} il;
+// A face whose ini starts `; Group: Name` gets a tab of that name.
+static wchar_t group[24];
 
-static int load_image_lists(void) {
-    HMODULE lib = GetModuleHandleW(L"comctl32.dll");
-    if (!lib) return 0;
-    il.create = (void *)GetProcAddress(lib, "ImageList_Create");
-    il.add = (void *)GetProcAddress(lib, "ImageList_Add");
-    il.destroy = (void *)GetProcAddress(lib, "ImageList_Destroy");
-    return il.create && il.add && il.destroy;
+// What the first line of a face's ini says about it.
+static int kind_of(const wchar_t *name) {
+    wchar_t ini[MAX_PATH * 2 + 8];
+    swprintf(ini, MAX_PATH * 2 + 8, L"%ls\\%ls.ini", presets, name);
+    FILE *file = _wfopen(ini, L"r");
+    if (!file) return 0;
+    wchar_t line[128] = L"";
+    if (!fgetws(line, 128, file)) line[0] = 0;
+    fclose(file);
+    line[wcscspn(line, L"\r\n")] = 0;
+    // Editors on Windows may put a byte order mark first.
+    const wchar_t *start = wcschr(line, L';');
+    if (start && !wcsncmp(start, L"; Group: ", 9)) {
+        lstrcpynW(group, start + 9, 24);
+        return 2;
+    }
+    return wcsstr(line, L"Bludklok") ? 1 : 0;
 }
 
-static int selected_item(HWND list, LVITEMW *item) {
-    ZeroMemory(item, sizeof *item);
-    item->iItem = ListView_GetNextItem(list, -1, LVNI_SELECTED);
-    item->mask = LVIF_PARAM;
-    return item->iItem >= 0 && ListView_GetItem(list, item);
+enum { TAB_FAVORITES, TAB_OURS, TAB_GROUP, TAB_CLASSIC, TAB_ALL, TABS };
+static const wchar_t *tab_names[TABS] = {L"Favorites", L"BloodClock", group, L"Classic", L"All"};
+
+// Sizes at 96 dpi.
+enum { HEADER = 108, CELL_W = 152, CELL_H = 172, THUMB = 128, PAD = 14, SEARCH_W = 200 };
+
+typedef struct {
+    int favorite, kind, tried;  // kind: 0 classic, 1 ours, 2 group
+    void *thumb;
+} Face;
+
+static Face *faces;
+static uint32_t *shown_faces, shown_count;  // indices that pass the tab and search
+static int tab, scroll, hover, hover_drop, drag_bar, chosen_at;
+static HWND search;
+static HFONT title_font, text_font;
+
+static int columns(HWND h, int *left) {
+    RECT r;
+    GetClientRect(h, &r);
+    int n = (r.right - scaled(PAD) * 2) / scaled(CELL_W);
+    if (n < 1) n = 1;
+    if (left) *left = (r.right - n * scaled(CELL_W)) / 2;
+    return n;
+}
+
+static int overflow(HWND h) {
+    RECT r;
+    GetClientRect(h, &r);
+    int n = columns(h, NULL);
+    int over = (int)((shown_count + n - 1) / n) * scaled(CELL_H) + scaled(PAD) * 2 - (r.bottom - scaled(HEADER));
+    return over > 0 ? over : 0;
+}
+
+static void clamp(HWND h) {
+    int over = overflow(h);
+    if (scroll > over) scroll = over;
+    if (scroll < 0) scroll = 0;
+}
+
+// Card `i` of the shown ones, in client pixels.
+static RECT card(HWND h, uint32_t i) {
+    int left, n = columns(h, &left);
+    RECT r;
+    r.left = left + (int)(i % n) * scaled(CELL_W);
+    r.top = scaled(HEADER) + scaled(PAD) + (int)(i / n) * scaled(CELL_H) - scroll;
+    r.right = r.left + scaled(CELL_W);
+    r.bottom = r.top + scaled(CELL_H);
+    return r;
+}
+
+static void reveal(HWND h, int i) {
+    if (i < 0) return;
+    RECT r = card(h, (uint32_t)i), client;
+    GetClientRect(h, &client);
+    if (r.top < scaled(HEADER) + scaled(PAD)) scroll -= scaled(HEADER) + scaled(PAD) - r.top;
+    if (r.bottom > client.bottom) scroll += r.bottom - client.bottom;
+    clamp(h);
+}
+
+static void filter(HWND h) {
+    wchar_t want[64] = L"";
+    GetWindowTextW(search, want, 64);
+    CharLowerW(want);
+    shown_count = 0;
+    chosen_at = -1;
+    for (uint32_t i = 0; i < count; i++) {
+        // A search looks through every face, whatever the tab.
+        if (want[0]) {
+            wchar_t name[MAX_PATH];
+            lstrcpyW(name, names[i]);
+            CharLowerW(name);
+            if (!wcsstr(name, want)) continue;
+        } else if ((tab == TAB_FAVORITES && !faces[i].favorite) || (tab == TAB_OURS && faces[i].kind != 1) || (tab == TAB_GROUP && faces[i].kind != 2) || (tab == TAB_CLASSIC && faces[i].kind)) {
+            continue;
+        }
+        if (!lstrcmpiW(names[i], current)) chosen_at = (int)shown_count;
+        shown_faces[shown_count++] = i;
+    }
+    scroll = 0;
+    hover = -1;
+    clamp(h);
+    reveal(h, chosen_at);
+    InvalidateRect(h, NULL, FALSE);
+}
+
+static void choose(HWND h, int i) {
+    if (i < 0 || i >= (int)shown_count) return;
+    chosen_at = i;
+    const wchar_t *name = names[shown_faces[i]];
+    if (lstrcmpiW(name, current)) {
+        lstrcpyW(current, name);
+        lstrcpyW(chosen, name);
+        PostMessageW(clock_window, WM_APP, 0, 0);
+    }
+    reveal(h, i);
+    InvalidateRect(h, NULL, FALSE);
+}
+
+static void toggle(HWND h, int i) {
+    if (i < 0 || i >= (int)shown_count) return;
+    Face *f = &faces[shown_faces[i]];
+    f->favorite = !f->favorite;
+    set_favorite(names[shown_faces[i]], f->favorite);
+    if (tab == TAB_FAVORITES && !GetWindowTextLengthW(search)) {
+        int keep = scroll;
+        filter(h);
+        scroll = keep;
+        clamp(h);
+    }
+    InvalidateRect(h, NULL, FALSE);
+}
+
+static void rounded(void *path, int x, int y, int w, int h, int r) {
+    int d = r * 2;
+    gp.arc(path, x, y, d, d, 180, 90);
+    gp.arc(path, x + w - d, y, d, d, 270, 90);
+    gp.arc(path, x + w - d, y + h - d, d, d, 0, 90);
+    gp.arc(path, x, y + h - d, d, d, 90, 90);
+    gp.close(path);
+}
+
+static void fill_round(void *g, int x, int y, int w, int h, int r, DWORD color) {
+    void *path = NULL, *brush = NULL;
+    gp.path(0, &path);
+    rounded(path, x, y, w, h, r);
+    gp.brush(color, &brush);
+    gp.fill_path(g, brush, path);
+    gp.delete_brush(brush);
+    gp.delete_path(path);
+}
+
+static void ring(void *g, int x, int y, int w, int h, int r, DWORD color, float width) {
+    void *path = NULL, *pen = NULL;
+    gp.path(0, &path);
+    rounded(path, x, y, w, h, r);
+    gp.pen(color, width, 2, &pen);
+    gp.draw_path(g, pen, path);
+    gp.delete_pen(pen);
+    gp.delete_path(path);
+}
+
+// A drop of blood, point up: filled for a favorite, else its outline.
+static void drop(void *g, int cx, int cy, int r, int filled) {
+    void *path = NULL, *paint = NULL;
+    gp.path(0, &path);
+    gp.bezier(path, cx, cy - r * 2, cx + r / 3, cy - r, cx + r, cy - r * 2 / 3, cx + r, cy);
+    gp.arc(path, cx - r, cy - r, r * 2, r * 2, 0, 180);
+    gp.bezier(path, cx - r, cy, cx - r, cy - r * 2 / 3, cx - r / 3, cy - r, cx, cy - r * 2);
+    gp.close(path);
+    if (filled) {
+        gp.brush(ARGB(255, CRIMSON), &paint);
+        gp.fill_path(g, paint, path);
+        gp.delete_brush(paint);
+        gp.brush(ARGB(150, 0xFFFFFF), &paint);
+        gp.fill_oval(g, paint, cx - r / 2, cy - r / 3, r / 2, r / 2);
+        gp.delete_brush(paint);
+    } else {
+        gp.pen(ARGB(220, ASH), 1.5f, 2, &paint);
+        gp.draw_path(g, paint, path);
+        gp.delete_pen(paint);
+    }
+    gp.delete_path(path);
+}
+
+// Blood running off the header's lower edge.
+static void drips(void *g, int width, int top) {
+    void *brush = NULL;
+    gp.brush(ARGB(255, DEEP), &brush);
+    gp.fill_box(g, brush, 0, top - scaled(5), width, scaled(5));
+    static const int shape[][3] = {{26, 12, 16}, {71, 7, 7}, {138, 10, 24}, {190, 6, 9}, {262, 14, 11}, {347, 8, 20}, {401, 11, 6},
+                                   {468, 7, 14}, {529, 13, 9}, {611, 8, 26}, {668, 11, 8}, {734, 6, 15}};
+    for (int tile = 0; tile < width; tile += scaled(780))
+        for (int i = 0; i < 12; i++) {
+            int x = tile + scaled(shape[i][0]), w = scaled(shape[i][1]), len = scaled(shape[i][2]);
+            gp.fill_box(g, brush, x, top - 1, w, len - w / 2);
+            gp.fill_oval(g, brush, x - 1, top + len - w, w + 2, w + 2);
+        }
+    gp.delete_brush(brush);
+}
+
+static RECT tab_rect(int i) {
+    int widths[TABS] = {104, 112, group[0] ? 72 : 0, 82, 52};
+    RECT r = {scaled(PAD), scaled(58), 0, scaled(86)};
+    for (int n = 0; n < i; n++)
+        if (widths[n]) r.left += scaled(widths[n] + 8);
+    r.right = r.left + scaled(widths[i]);
+    return r;
+}
+
+static void text_in(HDC dc, const wchar_t *s, RECT r, COLORREF color, HFONT f, UINT how) {
+    SelectObject(dc, f);
+    SetTextColor(dc, color);
+    DrawTextW(dc, s, -1, &r, how | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+}
+
+static void paint(HWND h, HDC screen) {
+    RECT client;
+    GetClientRect(h, &client);
+    if (client.right <= 0 || client.bottom <= 0) return;
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP back = CreateCompatibleBitmap(screen, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, back);
+    HBRUSH black = CreateSolidBrush(RGB_OF(BLACK));
+    FillRect(dc, &client, black);
+    SetBkMode(dc, TRANSPARENT);
+    void *g = NULL;
+    gp.of_dc(dc, &g);
+    gp.smoothing(g, 4);
+    int side = scaled(THUMB);
+    for (uint32_t i = 0; i < shown_count; i++) {
+        RECT r = card(h, i);
+        if (r.bottom < scaled(HEADER) || r.top > client.bottom) continue;
+        Face *f = &faces[shown_faces[i]];
+        if (!f->tried) f->thumb = thumbnail(names[shown_faces[i]], side), f->tried = 1;
+        int x = r.left + scaled(4), y = r.top + scaled(4), w = r.right - r.left - scaled(8), tall = r.bottom - r.top - scaled(8);
+        int picked = (int)i == chosen_at, over = (int)i == hover;
+        fill_round(g, x, y, w, tall, scaled(12), ARGB(255, over ? HOVER : CARD));
+        if (picked) {
+            for (int glow = 3; glow >= 1; glow--) ring(g, x - glow, y - glow, w + glow * 2, tall + glow * 2, scaled(12) + glow, ARGB(70 - glow * 15, CRIMSON), 2.0f);
+            ring(g, x, y, w, tall, scaled(12), ARGB(255, CRIMSON), 2.0f);
+        }
+        if (f->thumb) gp.image(g, f->thumb, (float)(r.left + (r.right - r.left - side) / 2), (float)(r.top + scaled(10)), (float)side, (float)side);
+        if (f->favorite || over) drop(g, x + w - scaled(14), y + scaled(20), scaled(7), f->favorite);
+    }
+    gp.delete_graphics(g);
+    for (uint32_t i = 0; i < shown_count; i++) {
+        RECT r = card(h, i);
+        if (r.bottom < scaled(HEADER) || r.top > client.bottom) continue;
+        RECT label = {r.left + scaled(8), r.top + scaled(142), r.right - scaled(8), r.bottom - scaled(8)};
+        text_in(dc, names[shown_faces[i]], label, (int)i == chosen_at ? RGB(255, 255, 255) : RGB_OF(BONE), text_font, DT_CENTER | DT_VCENTER);
+    }
+    if (!shown_count) {
+        RECT r = {0, scaled(HEADER), client.right, scaled(HEADER) + scaled(80)};
+        text_in(dc, GetWindowTextLengthW(search) ? L"No face by that name." : L"Nothing here yet. Click the drop on a face to keep it.", r, RGB_OF(ASH), text_font, DT_CENTER | DT_VCENTER);
+    }
+    // The header goes on last, over cards scrolled under it.
+    RECT head = {0, 0, client.right, scaled(HEADER) - scaled(6)};
+    HBRUSH shade = CreateSolidBrush(RGB_OF(0x1A0A0C));
+    FillRect(dc, &head, shade);
+    gp.of_dc(dc, &g);
+    gp.smoothing(g, 4);
+    drips(g, client.right, scaled(HEADER) - scaled(6));
+    fill_round(g, client.right - scaled(PAD + SEARCH_W), scaled(14), scaled(SEARCH_W), scaled(30), scaled(14), ARGB(255, 0x2A1114));
+    ring(g, client.right - scaled(PAD + SEARCH_W), scaled(14), scaled(SEARCH_W), scaled(30), scaled(14), ARGB(255, DEEP), 1.5f);
+    for (int i = 0; i < TABS; i++) {
+        RECT r = tab_rect(i);
+        if (r.right == r.left) continue;
+        if (i == tab && !GetWindowTextLengthW(search))
+            fill_round(g, r.left, r.top, r.right - r.left, r.bottom - r.top, scaled(13), ARGB(255, CRIMSON));
+        else
+            ring(g, r.left, r.top, r.right - r.left, r.bottom - r.top, scaled(13), ARGB(255, DEEP), 1.5f);
+    }
+    int over = overflow(h);
+    if (over) {
+        int track = client.bottom - scaled(HEADER) - scaled(8);
+        int bar = track * track / (track + over);
+        if (bar < scaled(30)) bar = scaled(30);
+        fill_round(g, client.right - scaled(10), scaled(HEADER) + scaled(4) + (int)((long long)(track - bar) * scroll / over), scaled(6), bar, scaled(3), ARGB(255, DEEP));
+    }
+    gp.delete_graphics(g);
+    RECT title = {scaled(PAD), scaled(10), client.right - scaled(PAD * 2 + SEARCH_W), scaled(48)};
+    text_in(dc, L"Choose a face", title, RGB_OF(BONE), title_font, DT_LEFT | DT_VCENTER);
+    for (int i = 0; i < TABS; i++) text_in(dc, tab_names[i], tab_rect(i), RGB_OF(BONE), text_font, DT_CENTER | DT_VCENTER);
+    BitBlt(screen, 0, 0, client.right, client.bottom, dc, 0, 0, SRCCOPY);
+    DeleteObject(shade);
+    DeleteObject(black);
+    SelectObject(dc, old);
+    DeleteObject(back);
+    DeleteDC(dc);
+}
+
+// The card under a point, or -1; `on_drop` when over its favorite mark.
+static int card_at(HWND h, POINT p, int *on_drop) {
+    *on_drop = 0;
+    if (p.y < scaled(HEADER)) return -1;
+    for (uint32_t i = 0; i < shown_count; i++) {
+        RECT r = card(h, i);
+        if (!PtInRect(&r, p)) continue;
+        *on_drop = p.x > r.right - scaled(32) && p.y < r.top + scaled(36);
+        return (int)i;
+    }
+    return -1;
+}
+
+static void key(HWND h, WPARAM k) {
+    int n = columns(h, NULL), at = chosen_at;
+    RECT r;
+    GetClientRect(h, &r);
+    int page = n * ((r.bottom - scaled(HEADER)) / scaled(CELL_H));
+    if (k == VK_ESCAPE || k == VK_RETURN) { DestroyWindow(h); return; }
+    if (k == 'D' && GetKeyState(VK_CONTROL) < 0) { toggle(h, at); return; }
+    if (k == 'F' && GetKeyState(VK_CONTROL) < 0) { SetFocus(search); return; }
+    if (k == VK_TAB) {
+        int step = GetKeyState(VK_SHIFT) < 0 ? TABS - 1 : 1;
+        tab = (tab + step) % TABS;
+        if (tab == TAB_GROUP && !group[0]) tab = (tab + step) % TABS;
+        SetWindowTextW(search, L"");
+        SetFocus(h);
+        filter(h);
+        return;
+    }
+    if (k == VK_RIGHT) at++;
+    else if (k == VK_LEFT) at--;
+    else if (k == VK_DOWN) at = at < 0 ? 0 : at + n;
+    else if (k == VK_UP) at -= n;
+    else if (k == VK_NEXT) at += page;
+    else if (k == VK_PRIOR) at -= page;
+    else if (k == VK_HOME) at = 0;
+    else if (k == VK_END) at = (int)shown_count - 1;
+    else return;
+    if (at >= (int)shown_count) at = (int)shown_count - 1;
+    if (at < 0) at = 0;
+    choose(h, at);
+}
+
+static void place_search(HWND h) {
+    RECT r;
+    GetClientRect(h, &r);
+    MoveWindow(search, r.right - scaled(PAD + SEARCH_W) + scaled(12), scaled(20), scaled(SEARCH_W) - scaled(24), scaled(19), TRUE);
 }
 
 static LRESULT CALLBACK picker_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
-    HWND list = GetDlgItem(h, LIST_ID), button = GetDlgItem(h, FAVORITE_ID);
-    LVITEMW item;
-    if (msg == WM_NOTIFY && ((NMHDR *)l)->idFrom == LIST_ID && ((NMHDR *)l)->code == LVN_ITEMCHANGED) {
-        NMLISTVIEW *change = (NMLISTVIEW *)l;
-        if ((change->uNewState & LVIS_SELECTED) && !(change->uOldState & LVIS_SELECTED)) {
-            const wchar_t *name = names[change->lParam];
-            SetWindowTextW(button, is_favorite(name) ? L"Remove from favorites" : L"Add to favorites");
-            EnableWindow(button, TRUE);
-            if (lstrcmpiW(name, current)) {
-                lstrcpyW(current, name);
-                lstrcpyW(chosen, name);
-                PostMessageW(clock_window, WM_APP, 0, 0);
+    static HBRUSH field;
+    POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+    int on_drop;
+    switch (msg) {
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        paint(h, dc);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_PRINTCLIENT: paint(h, (HDC)w); return 0;
+    case WM_SIZE:
+        if (search) place_search(h), clamp(h), InvalidateRect(h, NULL, FALSE);
+        return 0;
+    case WM_GETMINMAXINFO:
+        ((MINMAXINFO *)l)->ptMinTrackSize.x = scaled(520);
+        ((MINMAXINFO *)l)->ptMinTrackSize.y = scaled(400);
+        return 0;
+    case WM_CTLCOLOREDIT:
+        if (!field) field = CreateSolidBrush(RGB_OF(0x2A1114));
+        SetTextColor((HDC)w, RGB_OF(BONE));
+        SetBkColor((HDC)w, RGB_OF(0x2A1114));
+        return (LRESULT)field;
+    case WM_COMMAND:
+        if ((HWND)l == search && HIWORD(w) == EN_CHANGE) filter(h);
+        return 0;
+    case WM_MOUSEWHEEL:
+        scroll -= GET_WHEEL_DELTA_WPARAM(w) * scaled(CELL_H) / 2 / WHEEL_DELTA;
+        clamp(h);
+        InvalidateRect(h, NULL, FALSE);
+        return 0;
+    case WM_LBUTTONDOWN: {
+        SetFocus(h);
+        for (int i = 0; i < TABS; i++) {
+            RECT r = tab_rect(i);
+            if (PtInRect(&r, p)) {
+                tab = i;
+                SetWindowTextW(search, L"");
+                filter(h);
+                return 0;
             }
         }
+        RECT client;
+        GetClientRect(h, &client);
+        if (p.x > client.right - scaled(14) && p.y > scaled(HEADER) && overflow(h)) {
+            drag_bar = 1;
+            SetCapture(h);
+            SendMessageW(h, WM_MOUSEMOVE, w, l);
+            return 0;
+        }
+        int i = card_at(h, p, &on_drop);
+        if (on_drop) toggle(h, i);
+        else choose(h, i);
         return 0;
     }
-    if (msg == WM_COMMAND && LOWORD(w) == FAVORITE_ID && selected_item(list, &item)) {
-        const wchar_t *name = names[item.lParam];
-        int on = !is_favorite(name);
-        set_favorite(name, on);
-        item.mask = LVIF_GROUPID;
-        item.iGroupId = on ? FAVORITES : ours(name) ? OURS : OTHERS;
-        ListView_SetItem(list, &item);
-        ListView_EnsureVisible(list, item.iItem, FALSE);
-        SetWindowTextW(button, on ? L"Remove from favorites" : L"Add to favorites");
-        SetFocus(list);
+    case WM_LBUTTONUP:
+        if (drag_bar) drag_bar = 0, ReleaseCapture();
+        return 0;
+    case WM_MOUSEMOVE: {
+        if (drag_bar) {
+            RECT client;
+            GetClientRect(h, &client);
+            int track = client.bottom - scaled(HEADER);
+            scroll = (int)((long long)(p.y - scaled(HEADER)) * overflow(h) / (track > 0 ? track : 1));
+            clamp(h);
+            InvalidateRect(h, NULL, FALSE);
+            return 0;
+        }
+        TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
+        TrackMouseEvent(&t);
+        int i = card_at(h, p, &on_drop);
+        if (i != hover || on_drop != hover_drop) hover = i, hover_drop = on_drop, InvalidateRect(h, NULL, FALSE);
         return 0;
     }
-    if (msg == WM_COMMAND && LOWORD(w) == IDCANCEL) { DestroyWindow(h); return 0; }
+    case WM_MOUSELEAVE: hover = -1; InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(l) == HTCLIENT && (HWND)w == h) {
+            GetCursorPos(&p);
+            ScreenToClient(h, &p);
+            int hand = card_at(h, p, &on_drop) >= 0;
+            for (int i = 0; i < TABS; i++) {
+                RECT r = tab_rect(i);
+                if (PtInRect(&r, p)) hand = 1;
+            }
+            SetCursor(LoadCursorW(NULL, hand ? IDC_HAND : IDC_ARROW));
+            return TRUE;
+        }
+        break;
+    case WM_KEYDOWN: key(h, w); return 0;
+    case WM_CHAR:  // typing anywhere searches
+        if (w >= 32) SetFocus(search), SendMessageW(search, WM_CHAR, w, l);
+        return 0;
+    }
     return DefWindowProcW(h, msg, w, l);
 }
 
-static void fill(HWND list, HIMAGELIST images, int side) {
-    static wchar_t *const headers[] = {L"Favorites", L"BloodClock", L"Other faces"};
-    for (int i = 0; i < 3; i++) {
-        LVGROUP group = {sizeof group};
-        group.mask = LVGF_HEADER | LVGF_GROUPID;
-        group.pszHeader = headers[i];
-        group.iGroupId = i;
-        ListView_InsertGroup(list, -1, &group);
-    }
-    ListView_EnableGroupView(list, TRUE);
-    int at = -1;
-    for (uint32_t i = 0; i < count; i++) {
-        HBITMAP b = images && load_gdiplus() ? thumbnail(names[i], side) : NULL;
-        int image = b ? il.add(images, b, NULL) : -1;
-        if (b) DeleteObject(b);
-        wchar_t label[MAX_PATH];
-        title(names[i], label);
-        LVITEMW item = {0};
-        item.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM | LVIF_GROUPID;
-        item.iItem = (int)i;
-        item.pszText = label;
-        item.iImage = image;
-        item.lParam = i;
-        item.iGroupId = is_favorite(names[i]) ? FAVORITES : ours(names[i]) ? OURS : OTHERS;
-        int row = ListView_InsertItem(list, &item);
-        if (!lstrcmpiW(names[i], current)) at = row;
-    }
-    if (at >= 0) {
-        ListView_SetItemState(list, at, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-        ListView_EnsureVisible(list, at, FALSE);
-    }
+static HFONT make_font(int size, int weight, const wchar_t *face) {
+    return CreateFontW(-scaled(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face);
 }
 
 static DWORD WINAPI picker(void *unused) {
     (void)unused;
     load_controls();
     list_styles();
-    HWND h = open_window(L"bc_faces", L"Choose a face", picker_proc, scaled(WIDTH), scaled(HEIGHT));
-    HFONT f = font();
-    HWND list = child(h, WC_LISTVIEWW, L"", WS_TABSTOP | WS_VSCROLL | LVS_ICON | LVS_SINGLESEL | LVS_AUTOARRANGE | LVS_SHOWSELALWAYS,
-                      LIST_ID, 0, 0, WIDTH, HEIGHT - 46, f);
-    HWND button = child(h, L"BUTTON", L"Add to favorites", WS_TABSTOP, FAVORITE_ID, 12, HEIGHT - 36, 180, 26, f);
-    child(h, L"BUTTON", L"Close", WS_TABSTOP, IDCANCEL, WIDTH - 92, HEIGHT - 36, 80, 26, f);
-    EnableWindow(button, FALSE);
-    int side = scaled(THUMB);
-    HIMAGELIST images = load_image_lists() ? il.create(side, side, ILC_COLOR32, (int)count, 16) : NULL;
-    ListView_SetExtendedListViewStyle(list, LVS_EX_DOUBLEBUFFER);
-    ListView_SetImageList(list, images, LVSIL_NORMAL);
-    ListView_SetIconSpacing(list, side + scaled(28), side + scaled(44));
-    fill(list, images, side);
-    SetFocus(list);
-    serve(h);
-    if (images) il.destroy(images);
-    DeleteObject(f);
+    faces = calloc(count ? count : 1, sizeof *faces);
+    shown_faces = calloc(count ? count : 1, sizeof *shown_faces);
+    if (!faces || !shown_faces || !load_gdiplus()) goto done;
+    tab = TAB_ALL;
+    group[0] = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        faces[i].favorite = is_favorite(names[i]);
+        faces[i].kind = kind_of(names[i]);
+        // Open on the tab that holds the current face.
+        if (!lstrcmpiW(names[i], current)) tab = faces[i].favorite ? TAB_FAVORITES : faces[i].kind == 2 ? TAB_GROUP : faces[i].kind ? TAB_OURS : TAB_CLASSIC;
+    }
+    title_font = make_font(25, FW_BOLD, L"Georgia");
+    text_font = make_font(13, FW_NORMAL, L"Segoe UI");
+    WNDCLASSW c = {0};
+    c.lpfnWndProc = picker_proc;
+    c.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    c.lpszClassName = L"bc_faces";
+    RegisterClassW(&c);
+    // Near the pointer, inside its screen: four cards wide, three rows tall.
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
+    RECT r = {0, 0, scaled(CELL_W * 4 + PAD * 3), scaled(HEADER + CELL_H * 3 + PAD)};
+    AdjustWindowRectEx(&r, style, FALSE, WS_EX_TOPMOST);
+    int w = r.right - r.left, tall = r.bottom - r.top;
+    POINT at;
+    GetCursorPos(&at);
+    MONITORINFO screen = {sizeof screen};
+    GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &screen);
+    if (tall > screen.rcWork.bottom - screen.rcWork.top) tall = screen.rcWork.bottom - screen.rcWork.top;
+    if (at.x + w > screen.rcWork.right) at.x = screen.rcWork.right - w;
+    if (at.y + tall > screen.rcWork.bottom) at.y = screen.rcWork.bottom - tall;
+    HWND h = CreateWindowExW(WS_EX_TOPMOST, c.lpszClassName, L"BloodClock", style, at.x, at.y, w, tall, NULL, NULL, NULL, NULL);
+    if (h) {
+        blood_frame(h);
+        search = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 10, 10, h, NULL, NULL, NULL);
+        SendMessageW(search, WM_SETFONT, (WPARAM)text_font, TRUE);
+        SendMessageW(search, 0x1501 /* EM_SETCUEBANNER */, TRUE, (LPARAM)L"Type to search");
+        SendMessageW(search, EM_SETLIMITTEXT, 60, 0);
+        place_search(h);
+        hover = -1;
+        filter(h);
+        ShowWindow(h, SW_SHOW);
+        SetForegroundWindow(h);
+        SetFocus(h);
+        MSG m;
+        while (IsWindow(h) && GetMessageW(&m, NULL, 0, 0) > 0) {
+            // In the search box, these still move about the gallery.
+            if (m.message == WM_KEYDOWN && m.hwnd == search) {
+                if (m.wParam == VK_DOWN || m.wParam == VK_UP || m.wParam == VK_RETURN || m.wParam == VK_TAB) {
+                    if (m.wParam != VK_TAB) SetFocus(h);
+                    if (m.wParam != VK_RETURN) key(h, m.wParam);
+                    else if (chosen_at < 0) choose(h, 0);
+                    continue;
+                }
+                if (m.wParam == VK_ESCAPE) {
+                    SetWindowTextW(search, L"");
+                    SetFocus(h);
+                    continue;
+                }
+            }
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        search = NULL;
+    }
+    DeleteObject(title_font);
+    DeleteObject(text_font);
+done:
+    for (uint32_t i = 0; faces && i < count; i++)
+        if (faces[i].thumb) gp.dispose(faces[i].thumb);
+    free(faces);
+    free(shown_faces);
     free(names);
+    faces = NULL;
     names = NULL;
     open_picker = 0;
     return 0;
 }
 
-// The style at `index` in name order, as UTF-8; 0 past the last.
-uint32_t clock_style_at(uint32_t index, uint8_t *out, size_t n) {
-    list_styles();
-    int bytes = index < count ? WideCharToMultiByte(CP_UTF8, 0, names[index], -1, (char *)out, (int)n, NULL, NULL) : 0;
-    free(names);
-    names = NULL;
-    return bytes > 0 ? (uint32_t)bytes - 1 : 0;
-}
-
-// Open the picker for the clock window `owner`, once.
+// Open the gallery for the clock window `owner`, once.
 void faces_open(HWND owner) {
     clock_window = owner;
     if (InterlockedExchange(&open_picker, 1)) return;

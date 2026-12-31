@@ -5,7 +5,7 @@ pub extern service Window {
     fn open(w: u32, h: u32, x: i32, y: i32) -> u32 = "bpx_open"
     /// Show columns `x0..x1` of rows `y0..y1` of the whole-window buffer.
     fn present(pixels: [u8], x0: u32, y0: u32, x1: u32, y1: u32) = "bpx_present"
-    /// Sleeps up to `ms`. Returns 0 on time out, else `CLOSE`, `MOVED`, `MENU` or `APP`.
+    /// Sleeps up to `ms`. Returns 0 on time out, else `CLOSE`, `MOVED`, `MENU`, `APP`, `WHEEL_UP` or `WHEEL_DOWN`.
     fn wait(ms: u32) -> u32 = "bpx_wait"
     fn position(mut x: i32, mut y: i32) = "bpx_position"
     /// Keep the window above other windows (on by default), or not.
@@ -23,3 +23,6 @@ pub const MOVED: u32 = 2u32
 pub const MENU: u32 = 3u32
 /// Another part of the program posted `WM_APP` to the window.
 pub const APP: u32 = 4u32
+/// The mouse wheel turned over the window.
+pub const WHEEL_UP: u32 = 5u32
+pub const WHEEL_DOWN: u32 = 6u32

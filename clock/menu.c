@@ -8,31 +8,35 @@
 // Shared with the face picker.
 wchar_t presets[MAX_PATH], favorites[MAX_PATH], current[MAX_PATH], chosen[MAX_PATH];
 
-enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, ZOOM = 1000 };
+enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, RESIZE = 1000 };
 
 void agenda_init(const wchar_t *beside);
 void agenda_menu(HMENU top);
 int agenda_choose(uint32_t choice);
 void faces_open(HWND owner);
+void theme_begin(HWND owner, HMENU menu);
+void theme_end(HWND owner);
 
 static void wide(wchar_t *out, const uint8_t *text, size_t n) {
     int chars = n ? MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)n, out, MAX_PATH - 1) : 0;
     out[chars] = 0;
 }
 
-uint32_t clock_menu(uint64_t owner, uint32_t zoom, uint32_t flags, const uint8_t *name, size_t n) {
+uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t *name, size_t n) {
     HWND h = (HWND)(uintptr_t)owner;
     uint32_t result = 0;
     wide(current, name, n);
-    static const uint32_t zooms[] = {75, 100, 125, 140, 160, 200, 250};
+    static const uint32_t choices[] = {120, 160, 200, 260, 320, 400, 500, 640};
     HMENU top = CreatePopupMenu(), sizes = CreatePopupMenu();
-    for (int i = 0; i < 7; i++) {
-        wchar_t text[16];
-        wsprintfW(text, L"%u%%", zooms[i]);
-        AppendMenuW(sizes, MF_STRING | (zooms[i] == zoom ? MF_CHECKED : 0), ZOOM + zooms[i], text);
+    for (int i = 0; i < 8; i++) {
+        wchar_t text[32];
+        wsprintfW(text, L"%u pixels", choices[i]);
+        AppendMenuW(sizes, MF_STRING | (choices[i] == size ? MF_CHECKED : 0), RESIZE + choices[i], text);
     }
+    AppendMenuW(sizes, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(sizes, MF_STRING | MF_GRAYED, 0, L"Or scroll over the clock");
     AppendMenuW(top, MF_STRING, FACES, L"Choose face...");
-    AppendMenuW(top, MF_POPUP, (UINT_PTR)sizes, L"Zoom");
+    AppendMenuW(top, MF_POPUP, (UINT_PTR)sizes, L"Size");
     AppendMenuW(top, MF_STRING | (flags & 1 ? MF_CHECKED : 0), TOGGLE_SECONDS, L"Show seconds");
     AppendMenuW(top, MF_STRING | (flags & 2 ? MF_CHECKED : 0), TOGGLE_DATE, L"Show date");
     AppendMenuW(top, MF_STRING | (flags & 4 ? MF_CHECKED : 0), TOGGLE_TOP, L"Always on top");
@@ -43,7 +47,9 @@ uint32_t clock_menu(uint64_t owner, uint32_t zoom, uint32_t flags, const uint8_t
     POINT p;
     GetCursorPos(&p);
     SetForegroundWindow(h);  // so the menu closes on an outside click
+    theme_begin(h, top);
     uint32_t choice = (uint32_t)TrackPopupMenu(top, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, NULL);
+    theme_end(h);
     DestroyMenu(top);
     if (choice == FACES) faces_open(h);
     else if (!agenda_choose(choice)) result = choice;

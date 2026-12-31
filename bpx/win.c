@@ -20,7 +20,7 @@ static uint8_t *bits;
 static SIZE size;
 static uint32_t event;
 
-enum { CLOSE = 1, MOVED = 2, MENU = 3, APP = 4 };
+enum { CLOSE = 1, MOVED = 2, MENU = 3, APP = 4, WHEEL_UP = 5, WHEEL_DOWN = 6 };
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
@@ -31,6 +31,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_EXITSIZEMOVE: event = MOVED; return 0;
     case WM_CLOSE: event = CLOSE; return 0;
     case WM_APP: event = APP; return 0;
+    case WM_MOUSEWHEEL: event = GET_WHEEL_DELTA_WPARAM(w) > 0 ? WHEEL_UP : WHEEL_DOWN; return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
@@ -51,6 +52,8 @@ uint32_t bpx_open(uint32_t w, uint32_t h, int32_t x, int32_t y) {
         window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"bpx", L"bpx",
                                  WS_POPUP, x, y, (int)w, (int)h, NULL, NULL, c.hInstance, NULL);
         memory = CreateCompatibleDC(NULL);
+    } else {
+        SetWindowPos(window, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     BITMAPINFO info = {0};
     info.bmiHeader.biSize = sizeof info.bmiHeader;
