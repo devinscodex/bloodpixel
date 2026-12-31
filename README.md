@@ -4,6 +4,24 @@ Bloodpixel: a small software-rendered UI engine written in
 [Blood](https://github.com/anomalyco/blood), for desktop and web. It draws into a
 buffer you own and puts that buffer on screen. No GPU, no allocation while drawing.
 
+## From any language
+
+The renderer has a C interface (`bpx/abi.blood`). `blood build bpx --emit cdylib
+--emit-header dist/bpx.h -o dist/libbpx.so` makes the library and header; the
+wasm target makes `bpx.wasm`.
+
+| Caller | Example |
+|---|---|
+| Blood | `clock/` |
+| C | `examples/c/main.c` |
+| Rust | `examples/rust/main.rs` |
+| Python | `examples/python/drop.py` |
+| x86-64 assembly | `examples/asm/drop.s` |
+| WebAssembly, HTML5, CSS3 | `examples/web/` (serve the repo over HTTP) |
+
+`examples/test.sh` runs them all and checks they draw the same bytes. Speed
+beside C, Rust, assembly, Python and Canvas 2D: [CASESTUDY.md](CASESTUDY.md).
+
 ## Layout
 
 | Path | What it is |
