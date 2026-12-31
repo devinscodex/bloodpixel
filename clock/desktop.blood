@@ -32,8 +32,8 @@ struct Settings {
     y: i32
 }
 
-fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
-    let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
+fn load_settings(path: str) -> Settings needs { bpx.System } {
+    let text = bpx.read_text(path)
     let zoom = ini_number(text, "zoom") ?? 140u64
     Settings {
         style: ini_value(text, "style") ?? "arne167"
@@ -47,29 +47,31 @@ fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
     }
 }
 
-fn save_settings(dir: str, s: Settings) needs { std.sys.Fs } {
-    let _ = (try std.sys.Fs.create_dir(dir)).ok()
+fn save_settings(dir: str, s: Settings) needs { bpx.System } {
     let text = "style=${s.style}\nzoom=${s.zoom}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\ntop=${if s.top { 1u32 } else { 0u32 }}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
     let bytes = std.bytes.of_str(text)
-    let _ = (try std.sys.Fs.write_atomic("$dir/clock.ini", bytes.view_of())).ok()
+    let path = std.bytes.of_str("$dir/clock.ini")
+    bpx.System.file_write(path.view_of(), bytes.view_of())
 }
 
 /// The clock: `bloodclock [presets-folder]`. Drag to move, right-click for the menu.
-pub fn main() needs { std.sys.Env, std.sys.Fs } {
+pub fn main() {
     provide { bpx.Window } {
-        provide { Menu } {
-            run()
+        provide { bpx.System } {
+            provide { Menu } {
+                run()
+            }
         }
     }
 }
 
-fn run() needs { std.sys.Env, std.sys.Fs, bpx.Window, Menu } {
-    let args = std.os.args()
-    let programs = std.sys.Env.var_non_empty("ProgramFiles") ?? "C:/Program Files"
-    let presets = if args.len() > 0u64 { args[0u64].clone() } else { "$programs/ClocX/Presets" }
-    let home = std.sys.Env.var_non_empty("APPDATA") ?? "."
+fn run() needs { bpx.Window, bpx.System, Menu } {
+    let programs = bpx.env("ProgramFiles") ?? "C:/Program Files"
+    let presets = bpx.arg(1u32) ?? "$programs/ClocX/Presets"
+    let home = bpx.env("APPDATA") ?? "."
     let dir = "$home/bpx"
-    let _ = (try std.sys.Fs.create_dir(dir)).ok()
+    let dir_name = std.bytes.of_str(dir)
+    bpx.System.make_dir(dir_name.view_of())
     let log = std.bytes.of_str("$dir/bpx.log")
     bpx.Window.log_to(log.view_of())
     let s = load_settings("$dir/clock.ini")

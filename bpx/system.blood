@@ -1,0 +1,57 @@
+namespace bpx
+
+/// Files and environment through the OS directly: `std.sys` commits about 2.5 MB
+/// of runtime memory on Windows for the same few calls. UTF-8 throughout.
+pub extern service System {
+    /// Length of a regular file, or `MISSING`.
+    fn file_size(path: [u8]) -> u32 = "bpx_file_size"
+    /// Fills `out` from the start of the file; returns the bytes read.
+    fn file_read(path: [u8], mut out: [u8]) -> u32 = "bpx_file_read"
+    /// Replace the file in one step.
+    fn file_write(path: [u8], data: [u8]) = "bpx_file_write"
+    fn make_dir(path: [u8]) = "bpx_make_dir"
+    /// Each returns the length, 0 when unset or `out` is too small.
+    fn env(name: [u8], mut out: [u8]) -> u32 = "bpx_env"
+    fn arg(index: u32, mut out: [u8]) -> u32 = "bpx_arg"
+}
+
+pub const MISSING: u32 = 4294967295u32
+
+/// A whole file of at most `limit` bytes.
+pub fn read_file(path: str, limit: u32) -> Option<Vec<u8>> needs { System } {
+    let name = std.bytes.of_str(path)
+    let size = System.file_size(name.view_of())
+    if size == MISSING || size > limit { return .None }
+    let data: Vec<u8> = std.Vec.filled(size.to_u64(), 0u8)
+    let n = System.file_read(name.view_of(), mut data)
+    data.truncate(n.to_u64())
+    .Some(move data)
+}
+
+/// The text of a file of at most 64 KiB, `""` when it cannot be read.
+pub fn read_text(path: str) -> str needs { System } {
+    let .Some(data) = read_file(path, 65536u32) else { return "" }
+    utf8(data) ?? ""
+}
+
+pub fn env(name: str) -> Option<str> needs { System } {
+    let key = std.bytes.of_str(name)
+    let out: Vec<u8> = std.Vec.filled(4096u64, 0u8)
+    let n = System.env(key.view_of(), mut out)
+    if n == 0u32 { return .None }
+    out.truncate(n.to_u64())
+    utf8(out)
+}
+
+/// Command line argument `index`; 0 is the program.
+pub fn arg(index: u32) -> Option<str> needs { System } {
+    let out: Vec<u8> = std.Vec.filled(4096u64, 0u8)
+    let n = System.arg(index, mut out)
+    if n == 0u32 { return .None }
+    out.truncate(n.to_u64())
+    utf8(out)
+}
+
+fn utf8(data: Vec<u8>) -> Option<str> {
+    (try std.bytes.Bytes.from_vec(data.clone()).to_str()).ok()
+}

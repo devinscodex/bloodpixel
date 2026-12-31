@@ -62,8 +62,8 @@ fn ini_or(ini: str, key: str, other: f32) -> f32 {
     if ini_number(ini, key) is .Some(n) { n.to_f32() } else { other }
 }
 
-fn load_sprite(path: str) -> Option<Sprite> needs { std.sys.Fs } {
-    let .Some(bytes) = (try std.sys.Fs.read_regular_bounded(path, 8000000u64)).ok() else { return .None }
+fn load_sprite(path: str) -> Option<Sprite> needs { bpx.System } {
+    let .Some(bytes) = bpx.read_file(path, 8000000u32) else { return .None }
     let .Some(img) = (try image.decode(bytes.view_of(), image.Caps.default())).ok() else { return .None }
     let w = img.w.to_u64()
     let h = img.h.to_u64()
@@ -75,7 +75,7 @@ fn load_sprite(path: str) -> Option<Sprite> needs { std.sys.Fs } {
 
 /// The `Hour`, `Minute` or `Second` keys. A hand image turns about the hub at
 /// its left end unless the ini says where.
-fn load_hand(dir: str, ini: str, name: str, length: f32, width: f32) -> Hand needs { std.sys.Fs } {
+fn load_hand(dir: str, ini: str, name: str, length: f32, width: f32) -> Hand needs { bpx.System } {
     // ClocX writes colours as BGR.
     let bgr = ini_number(ini, "${name}Color") ?? 0u64
     let art: Option<Sprite> = .None
@@ -105,10 +105,10 @@ fn cut(mut s: Sprite, bgr: u64) {
     }
 }
 
-fn load_style(dir: str, name: str) -> Option<Style> needs { std.sys.Fs } {
-    let own = (try std.sys.Fs.read_text("$dir/$name.ini")).ok() ?? ""
+fn load_style(dir: str, name: str) -> Option<Style> needs { bpx.System } {
+    let own = bpx.read_text("$dir/$name.ini")
     // default.ini describes the default dial: its cut colour is not for others.
-    let ini = if own != "" { own.clone() } else { (try std.sys.Fs.read_text("$dir/default.ini")).ok() ?? "" }
+    let ini = if own != "" { own.clone() } else { bpx.read_text("$dir/default.ini") }
     let dial = match load_sprite("$dir/$name.png") {
         .Some(found) => found
         .None => {
