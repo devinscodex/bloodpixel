@@ -182,6 +182,30 @@ fn sample_cubic(mut out: [u8], o: u64, src: [u8], sw: u64, sh: u64, sx: f32, sy:
     blend(mut out, o, r.max(0.0).min(top), g.max(0.0).min(top), b.max(0.0).min(top), cover)
 }
 
+/// Unsharp mask over a buffer `w` pixels wide, for pictures enlarged or reduced:
+/// each pixel moves `amount` times away from the mean of its neighbourhood.
+/// `from` is a copy of `out`; the border pixels stay as they are.
+pub fn sharpen(mut out: [u8], from: [u8], w: u64, amount: f32) {
+    if w < 3u64 || from.len() != out.len() { return }
+    let h = out.len() / (w * 4u64)
+    if h < 3u64 { return }
+    for y in 1..h - 1u64 {
+        for x in 1..w - 1u64 {
+            let o = (y * w + x) * 4u64
+            // The alpha channel stays: an outline must not grow or shrink.
+            let top = from[o + 3u64].to_f32()
+            for c in 0..3u64 {
+                let i = o + c
+                let sides = from[i - 4u64].to_u32() + from[i + 4u64].to_u32() + from[i - w * 4u64].to_u32() + from[i + w * 4u64].to_u32()
+                let corners = from[i - w * 4u64 - 4u64].to_u32() + from[i - w * 4u64 + 4u64].to_u32() + from[i + w * 4u64 - 4u64].to_u32() + from[i + w * 4u64 + 4u64].to_u32()
+                let mean = (from[i].to_u32() * 4u32 + sides * 2u32 + corners).to_f32() / 16.0
+                let v = from[i].to_f32()
+                out[i] = (v + (v - mean) * amount + 0.5).max(0.0).min(top).to_u8()
+            }
+        }
+    }
+}
+
 /// Distance from the pivot to the farthest corner, in source pixels.
 pub fn reach_of(sw: u64, sh: u64, ax: f32, ay: f32) -> f32 {
     let x = ax.max(sw.to_f32() - ax)

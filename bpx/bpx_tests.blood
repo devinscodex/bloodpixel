@@ -24,6 +24,24 @@ test "a sprite turns about its pivot" {
     assert(v[(4u64 * 10u64 + 8u64) * 4u64 + 3u64] == 0u8)
 }
 
+test "sharpening raises contrast at an edge and leaves flat areas and alpha" {
+    let v: Vec<u8> = std.Vec.filled(8u64 * 8u64 * 4u64, 255u8)
+    for y in 0..8u64 {
+        for x in 0..8u64 {
+            let shade = if x < 4u64 { 60u8 } else { 200u8 }
+            for c in 0..3u64 {
+                v[(y * 8u64 + x) * 4u64 + c] = shade
+            }
+        }
+    }
+    let from = v.clone()
+    sharpen(mut v, from.view_of(), 8u64, 0.7)
+    assert(v[(3u64 * 8u64 + 3u64) * 4u64] < 60u8)
+    assert(v[(3u64 * 8u64 + 4u64) * 4u64] > 200u8)
+    assert(v[(3u64 * 8u64 + 1u64) * 4u64] == 60u8)
+    assert(v[(3u64 * 8u64 + 3u64) * 4u64 + 3u64] == 255u8)
+}
+
 // Exact pixel sums, so a faster path cannot change what is drawn.
 test "drawing output is stable" {
     let v: Vec<u8> = std.Vec.filled(64u64 * 64u64 * 4u64, 0u8)

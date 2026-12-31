@@ -172,6 +172,11 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
         let size = side * height * 4u64
         let base: Vec<u8> = std.Vec.filled(size, 0u8)
         bpx.image(mut base, side, style.dial.px.view_of(), style.dial.w, style.dial.h, mid, mid, k, 0.0)
+        // Scaling softens a picture; a light sharpening brings its edges back.
+        if k != 1.0 {
+            let soft = base.clone()
+            bpx.sharpen(mut base, soft.view_of(), side, 0.7)
+        }
         solid_disc(mut base, side)
         let still: Vec<u8> = std.Vec.filled(size, 0u8)
         let face: Vec<u8> = std.Vec.filled(size, 0u8)
