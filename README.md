@@ -1,6 +1,6 @@
-# bpx
+# Bloodpixel (bpx)
 
-Bloodpixel: a small software-rendered UI engine written in
+A small software-rendered UI engine written in
 [Blood](https://github.com/anomalyco/blood), for desktop and web. It draws into a
 buffer you own and puts that buffer on screen. No GPU, no allocation while drawing.
 
