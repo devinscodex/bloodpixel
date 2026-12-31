@@ -115,6 +115,8 @@ menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `sty
 
 **Show > Chronograph dials** adds three small dials over any face: running seconds (left), stopwatch minutes (right) and the timer's time left (below). **Stopwatch & timer** starts, pauses and resets the stopwatch and sets a timer of 1, 5, 10, 25 or your own number of minutes. While the stopwatch runs, the big second hand follows it; a row under the face shows its time to tenths and the timer's time left. The timer rings like an alarm. Both carry on while the clock is closed, and a timer that ran out meanwhile rings once at the next start.
 
+**Show > Live effect** adds motion over any face. **Blood fill** stands blood in the dial under the numerals and hands: it rises with the share of the day gone and empties at midnight, or starts full and drains. **Hourglass** is a small glass of blood that runs out over the hour and starts again, or over the countdown timer while one runs. **Clockwork** turns meshing gears behind the hands, a tick a second.
+
 **Choose face...** shows every style with its hands, under Favorites, BloodClock, Classic and All. A face whose ini starts `; Group: Name` gets a tab of its own (up to four). Click one and the clock changes; click its drop (or Ctrl+D) to keep it as a favorite; type to search. It opens beside the clock and previews as you go; Enter keeps the face, Esc goes back.
 
 ## Speed

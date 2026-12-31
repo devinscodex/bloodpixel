@@ -1,0 +1,22 @@
+namespace clock
+
+test "the day's blood rises from empty, or falls from full, and resets at midnight" {
+    assert day_level(0u32, 200u32, false) == 0u32
+    assert day_level(43200000u32, 200u32, false) == 100u32
+    assert day_level(86399999u32, 200u32, false) == 199u32
+    assert day_level(0u32, 200u32, true) == 200u32
+    assert day_level(64800000u32, 200u32, true) == 50u32
+    assert day_level(86399999u32, 200u32, true) == 1u32
+}
+
+test "the hourglass follows the hour, or the timer while one runs" {
+    let none = Chrono { sw_start: 0u64, sw_held: 0u64, timer_start: 0u64, timer_length: 0u64 }
+    assert sand_share(7200000u32, none, 0u64) == 1.0
+    assert sand_share(8100000u32, none, 0u64) == 0.75
+    let c = none
+    set_timer(mut c, 1000000u64, 10u32)
+    assert sand_share(8100000u32, c, 1450000u64) == 0.25
+    assert sand_share(8100000u32, c, 1600000u64) == 0.0
+    // Half the cone's height holds a quarter of the sand.
+    assert sand_reach(0.25) == 0.5
+}

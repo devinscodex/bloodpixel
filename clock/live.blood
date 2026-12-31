@@ -1,0 +1,238 @@
+namespace clock
+
+// Live effects over any face, drawn at the shown size: blood that rises or falls
+// with the day, an hourglass, and meshing gears. `side` is the face's width.
+
+const BLOOD_FILL: u32 = 1u32
+const HOURGLASS: u32 = 2u32
+const CLOCKWORK: u32 = 3u32
+
+/// Rows of liquid in a vessel `span` rows high, `ms` past local midnight: the
+/// share of the day gone, or the share left when it drains.
+fn day_level(ms: u32, span: u32, drains: bool) -> u32 {
+    let gone = (ms.to_u64() * span.to_u64() / 86400000u64).to_u32()
+    if drains { span - gone } else { gone }
+}
+
+/// The disc the blood stands in.
+@derive(Copy) struct Vessel {
+    x: f32
+    y: f32
+    r: f32
+}
+
+/// Inside the bezel of the dial's painted area (the drag disc of alpha 1 does
+/// not count).
+fn vessel(dial: [u8], side: u64) -> Vessel {
+    let x0 = side
+    let y0 = side
+    let x1 = 0u64
+    let y1 = 0u64
+    for y in 0..side {
+        for x in 0..side {
+            if dial[(y * side + x) * 4u64 + 3u64] > 64u8 {
+                x0 = std.num.min(x0, x)
+                y0 = std.num.min(y0, y)
+                x1 = std.num.max(x1, x + 1u64)
+                y1 = std.num.max(y1, y + 1u64)
+            }
+        }
+    }
+    if x1 == 0u64 { return Vessel { x: side.to_f32() / 2.0, y: side.to_f32() / 2.0, r: side.to_f32() * 0.41 } }
+    Vessel {
+        x: (x0 + x1).to_f32() / 2.0
+        y: (y0 + y1).to_f32() / 2.0
+        r: std.num.max(x1 - x0, y1 - y0).to_f32() * 0.41
+    }
+}
+
+fn unit(v: f32) -> f32 { v.max(0.0).min(1.0) }
+
+/// Translucent blood `level` rows deep, with a meniscus that climbs the walls.
+fn blood_fill(mut out: [u8], side: u64, v: Vessel, level: u32) {
+    if level == 0u32 { return }
+    let deep = bpx.Color { r: 138u8, g: 4u8, b: 18u8 }
+    let surface = v.y + v.r - level.to_f32()
+    let off = surface - v.y
+    let chord = (v.r * v.r - off * off).max(1.0).sqrt()
+    let rise = (v.r * 0.045).min(level.to_f32() * 0.5)
+    for x in bpx.clamp_to(v.x - v.r - 1.0, side)..bpx.clamp_to(v.x + v.r + 2.0, side) {
+        let dx = x.to_f32() + 0.5 - v.x
+        let u = unit(dx.abs() / chord)
+        let top = surface - rise * u * u * u * u * u * u
+        for y in bpx.clamp_to(top - 2.0, side)..bpx.clamp_to(v.y + v.r + 2.0, side) {
+            let py = y.to_f32() + 0.5
+            let dy = py - v.y
+            let round = unit(v.r + 0.5 - (dx * dx + dy * dy).sqrt())
+            if round <= 0.0 { continue }
+            let o = (y * side + x) * 4u64
+            over(mut out, o, deep, (round * unit(py - top + 0.5) * 165.0).to_u32())
+            // The surface catches the light.
+            over(mut out, o, blood(), (round * unit(1.4 - (py - top - 0.5).abs()) * 235.0).to_u32())
+        }
+    }
+}
+
+/// The share of the sand still in the upper bulb: of the running timer, else of
+/// the hour.
+fn sand_share(ms: u32, c: Chrono, now: u64) -> f32 {
+    if c.timer_length != 0u64 {
+        unit(remaining(c, now).to_f32() / c.timer_length.to_f32())
+    } else {
+        1.0 - (ms % 3600000u32).to_f32() / 3600000.0
+    }
+}
+
+/// How far from the neck the sand's surface is, in bulb heights, in either bulb:
+/// a cone's area grows with the square of its height.
+fn sand_reach(share: f32) -> f32 { unit(share).sqrt() }
+
+fn hourglass_area(side: u64, x: f32, y: f32) -> Rect {
+    let w = side.to_f32() * 0.06 + 3.0
+    let h = side.to_f32() * 0.08 + 4.0
+    Rect { x0: bpx.clamp_to(x - w, side), y0: bpx.clamp_to(y - h, side), x1: bpx.clamp_to(x + w + 1.0, side), y1: bpx.clamp_to(y + h + 1.0, side) }
+}
+
+/// An hourglass at (`x`, `y`) holding `share` of its sand above; the falling
+/// drops move with `beat`.
+fn hourglass(mut out: [u8], side: u64, x: f32, y: f32, share: f32, beat: u32) {
+    let tall = side.to_f32() * 0.075
+    let wide = side.to_f32() * 0.046
+    let neck = (side.to_f32() * 0.006).max(1.0)
+    let reach = tall * sand_reach(share)
+    let area = hourglass_area(side, x, y)
+    for row in area.y0..area.y1 {
+        let py = row.to_f32() + 0.5 - y
+        let d = py.abs()
+        if d > tall { continue }
+        let half = neck + (wide - neck) * d / tall
+        let sand = unit(if py < 0.0 { reach - d + 0.5 } else { d - reach + 0.5 })
+        for col in area.x0..area.x1 {
+            let cover = unit(half + 0.5 - (col.to_f32() + 0.5 - x).abs())
+            if cover <= 0.0 { continue }
+            let o = (row * side + col) * 4u64
+            over(mut out, o, night(), (cover * 190.0).to_u32())
+            over(mut out, o, blood(), (cover * sand * 255.0).to_u32())
+        }
+    }
+    if share > 0.0 && share < 1.0 {
+        let at = (beat % 2u32).to_f32() * 2.0
+        while at < reach {
+            bpx.line(mut out, side, x, y + at, x, y + (at + 1.5).min(reach), 1.4, blood())
+            at += 4.0
+        }
+    }
+    let glass = bpx.Color { r: 232u8, g: 220u8, b: 200u8, a: 210u8 }
+    for way in [-1.0f32, 1.0f32] {
+        bpx.line(mut out, side, x + way * wide, y - tall, x + way * neck, y, 1.1, glass)
+        bpx.line(mut out, side, x + way * neck, y, x + way * wide, y + tall, 1.1, glass)
+    }
+    let lid = (side.to_f32() * 0.011).max(1.6)
+    for way in [-1.0f32, 1.0f32] {
+        let at = y + way * (tall + lid / 2.0)
+        bpx.line(mut out, side, x - wide - 1.0, at, x + wide + 1.0, at, lid, bone())
+    }
+}
+
+/// One gear: centre, teeth, the turn of its first tooth and which way it goes.
+/// Turns are clockwise from three o'clock.
+@derive(Copy) struct Gear {
+    x: f32
+    y: f32
+    teeth: u32
+    phase: f32
+    way: f32
+}
+
+fn module_of(side: u64) -> f32 { side.to_f32() * 0.0115 }
+
+/// A gear meshing with `from` towards `turn`: touching pitch circles, a tooth of
+/// one in a gap of the other.
+fn meshed(from: Gear, turn: f32, teeth: u32, m: f32) -> Gear {
+    let apart = m * (from.teeth + teeth).to_f32() / 2.0
+    let lag = (turn - from.phase) * from.teeth.to_f32()
+    let phase = turn + 0.5 - (0.5 - (lag - lag.floor())) / teeth.to_f32()
+    Gear { x: from.x + (turn * 6.2831855).cos() * apart, y: from.y + (turn * 6.2831855).sin() * apart, teeth, phase, way: -from.way }
+}
+
+fn train(side: u64, cx: f32, cy: f32) -> [Gear; 3] {
+    let m = module_of(side)
+    let size = side.to_f32()
+    let first = Gear { x: cx - size * 0.09, y: cy + size * 0.07, teeth: 24u32, phase: 0.0, way: 1.0 }
+    let second = meshed(first, -0.097, 16u32, m)
+    let third = meshed(second, 0.167, 12u32, m)
+    [first, second, third]
+}
+
+fn gear_radius(g: Gear, m: f32) -> f32 { m * g.teeth.to_f32() / 2.0 }
+
+/// The pixels the gears cover.
+fn gear_area(side: u64, cx: f32, cy: f32) -> Rect {
+    let m = module_of(side)
+    let area = Rect {}
+    for g in train(side, cx, cy) {
+        let r = gear_radius(g, m) + m + 2.0
+        area = union(area, Rect { x0: bpx.clamp_to(g.x - r, side), y0: bpx.clamp_to(g.y - r, side), x1: bpx.clamp_to(g.x + r + 1.0, side), y1: bpx.clamp_to(g.y + r + 1.0, side) })
+    }
+    area
+}
+
+/// Dim copper on a dark dial, else a shadow: taken from the middle of the dial.
+fn gear_ink(dial: [u8], side: u64) -> bpx.Color {
+    let sum = 0u64
+    let count = 0u64
+    for y in side * 3u64 / 10u64..side * 7u64 / 10u64 {
+        for x in side * 3u64 / 10u64..side * 7u64 / 10u64 {
+            let o = (y * side + x) * 4u64
+            sum += dial[o].to_u64() * 3u64 + dial[o + 1u64].to_u64() * 6u64 + dial[o + 2u64].to_u64()
+            count += 1u64
+        }
+    }
+    if sum < count * 900u64 { bpx.Color { r: 176u8, g: 92u8, b: 70u8, a: 105u8 } } else { bpx.Color { r: 40u8, g: 14u8, b: 14u8, a: 78u8 } }
+}
+
+/// An anti-aliased circle outline.
+fn ring(mut out: [u8], side: u64, x: f32, y: f32, radius: f32, width: f32, ink: bpx.Color) {
+    let far = radius + width
+    for row in bpx.clamp_to(y - far, side)..bpx.clamp_to(y + far + 1.0, side) {
+        let dy = row.to_f32() + 0.5 - y
+        for col in bpx.clamp_to(x - far, side)..bpx.clamp_to(x + far + 1.0, side) {
+            let dx = col.to_f32() + 0.5 - x
+            let cover = unit(width / 2.0 + 0.5 - ((dx * dx + dy * dy).sqrt() - radius).abs())
+            if cover > 0.0 { over(mut out, (row * side + col) * 4u64, ink, (cover * ink.a.to_f32()).to_u32()) }
+        }
+    }
+}
+
+/// The parts that look the same however the gears turn: rims and hubs.
+fn gear_rims(mut out: [u8], side: u64, cx: f32, cy: f32, ink: bpx.Color) {
+    let m = module_of(side)
+    for g in train(side, cx, cy) {
+        ring(mut out, side, g.x, g.y, gear_radius(g, m) - m * 1.4, m * 1.3, ink)
+        ring(mut out, side, g.x, g.y, m * 1.1, m, ink)
+    }
+}
+
+/// The teeth and spokes `second` seconds past midnight: a third of a tooth each.
+fn gears(mut out: [u8], side: u64, cx: f32, cy: f32, ink: bpx.Color, second: u32) {
+    let m = module_of(side)
+    for g in train(side, cx, cy) {
+        let r = gear_radius(g, m)
+        let steps = g.teeth * 3u32
+        let turned = g.phase + g.way * (second % steps).to_f32() / steps.to_f32()
+        for n in 0..g.teeth {
+            let a = (turned + n.to_f32() / g.teeth.to_f32()) * 6.2831855
+            let cos = a.cos()
+            let sin = a.sin()
+            bpx.line(mut out, side, g.x + cos * (r - m * 0.25), g.y + sin * (r - m * 0.25), g.x + cos * (r + m * 0.45), g.y + sin * (r + m * 0.45), m * 1.25, ink)
+        }
+        let inner = m * 2.0
+        let outer = r - m * 2.4
+        for n in 0..4u32 {
+            let a = (turned + n.to_f32() / 4.0) * 6.2831855
+            let cos = a.cos()
+            let sin = a.sin()
+            bpx.line(mut out, side, g.x + cos * inner, g.y + sin * inner, g.x + cos * outer, g.y + sin * outer, m * 0.8, ink)
+        }
+    }
+}

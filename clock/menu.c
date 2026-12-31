@@ -11,6 +11,7 @@
 wchar_t presets[MAX_PATH], favorites[MAX_PATH], current[MAX_PATH], chosen[MAX_PATH];
 
 enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, TOGGLE_WEATHER = 11, TOGGLE_LOCK = 12, STARTUP = 13, PLACE = 44, PICK_THEME = 60, NUMERALS = 80, RESIZE = 1000,
+       LIVE = 90, FILLS = 94, DRAINS = 95,
        TOGGLE_DIALS = 14, WATCH_TOGGLE = 15, WATCH_RESET = 16, TIMER_CANCEL = 17, TIMER_CUSTOM = 18, TIMER = 10000 };
 enum { THEMES = 16 };
 extern wchar_t theme_name[64];
@@ -176,6 +177,15 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     }
     AppendMenuW(show, MF_POPUP, (UINT_PTR)numerals, L"Numerals");
     AppendMenuW(show, MF_STRING | (flags & 64 ? MF_CHECKED : 0), TOGGLE_DIALS, L"Chronograph dials");
+    // In the order of the effects in live.blood.
+    static const wchar_t *const effects[] = {L"None", L"Blood fill", L"Hourglass", L"Clockwork"};
+    HMENU live = CreatePopupMenu();
+    int effect = (int)(flags >> 14 & 3);
+    for (int i = 0; i < 4; i++) AppendMenuW(live, MF_STRING | (i == effect ? MF_CHECKED : 0), LIVE + i, effects[i]);
+    AppendMenuW(live, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(live, MF_STRING | (effect == 1 && !(flags & 65536) ? MF_CHECKED : 0), FILLS, L"Blood fills with the day");
+    AppendMenuW(live, MF_STRING | (effect == 1 && flags & 65536 ? MF_CHECKED : 0), DRAINS, L"Blood drains with the day");
+    AppendMenuW(show, MF_POPUP, (UINT_PTR)live, L"Live effect");
     HMENU timing = CreatePopupMenu();
     AppendMenuW(timing, MF_STRING, WATCH_TOGGLE, flags & 128 ? L"Pause stopwatch" : L"Start stopwatch");
     AppendMenuW(timing, MF_STRING | (flags & 8192 ? 0 : MF_GRAYED), WATCH_RESET, L"Reset stopwatch");
