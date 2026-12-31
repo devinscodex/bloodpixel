@@ -102,3 +102,9 @@ copy it, as the clock does.
 ## Not there yet
 
 Desktop text, widgets, pointer and keyboard events, resizable windows, Linux.
+
+## Calendar and alarms (Windows)
+
+Right-click the clock: **Calendar** (click the month name to zoom out to years), **Alarms** to add or delete.
+Alarms are lines of `%APPDATA%\bpx\alarms.txt` (`once 2027-01-02 14:00 text`, `daily 07:30 text`) and ring
+only while the clock runs; a one-time alarm missed while it was closed rings at the next start.
