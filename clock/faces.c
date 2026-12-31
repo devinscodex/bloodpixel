@@ -306,6 +306,15 @@ static DWORD WINAPI picker(void *unused) {
     return 0;
 }
 
+// The style at `index` in name order, as UTF-8; 0 past the last.
+uint32_t clock_style_at(uint32_t index, uint8_t *out, size_t n) {
+    list_styles();
+    int bytes = index < count ? WideCharToMultiByte(CP_UTF8, 0, names[index], -1, (char *)out, (int)n, NULL, NULL) : 0;
+    free(names);
+    names = NULL;
+    return bytes > 0 ? (uint32_t)bytes - 1 : 0;
+}
+
 // Open the picker for the clock window `owner`, once.
 void faces_open(HWND owner) {
     clock_window = owner;

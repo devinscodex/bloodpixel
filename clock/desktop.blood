@@ -10,6 +10,8 @@ extern service Menu {
     /// Today's date, centred in the rows from `top`.
     fn date(mut pixels: [u8], w: u32, top: u32) = "clock_date"
     fn fail() = "clock_fail"
+    /// The name of the style at `index`; returns its length, 0 past the last.
+    fn style_at(index: u32, mut name: [u8]) -> u32 = "clock_style_at"
 }
 
 const QUIT: u32 = 1u32
@@ -83,15 +85,26 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
     let opened = false
     // A style that does not load is never kept.
     let good = "arne167"
+    let tried = 0u32
     // One pass per style, zoom or date change.
     while true {
         let .Some(style) = load_style(presets, s.style) else {
-            if s.style == good {
-                Menu.fail()
-                return
+            if s.style != good {
+                s.style = good.clone()
+                continue
             }
-            s.style = good.clone()
-            continue
+            // Neither is there (styles get renamed): take any that loads.
+            let name: Vec<u8> = std.Vec.filled(1024u64, 0u8)
+            let n = Menu.style_at(tried, mut name)
+            name.truncate(n.to_u64())
+            tried += 1u32
+            if n > 0u32 && (try std.bytes.Bytes.from_vec(move name).to_str()).ok() is .Some(other) {
+                s.style = move other
+                good = s.style.clone()
+                continue
+            }
+            Menu.fail()
+            return
         }
         good = s.style.clone()
         let large = style.dial.w.to_f32().max(style.dial.h.to_f32())
