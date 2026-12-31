@@ -23,6 +23,7 @@ void agenda_init(const wchar_t *beside);
 void agenda_menu(HMENU top, HMENU options);
 int agenda_choose(uint32_t choice);
 void agenda_ask_timer(HWND clock);
+void clock_tick(void);
 void faces_open(HWND owner);
 void theme_begin(HWND owner, HMENU menu);
 void theme_end(HWND owner);
@@ -154,6 +155,12 @@ static void open_my_pc(void) {
         CloseHandle(process.hThread), CloseHandle(process.hProcess);
 }
 
+// The clock's loop stands still while the menu is open: alarms need a timer.
+static void CALLBACK tick_in_menu(HWND h, UINT m, UINT_PTR id, DWORD ms) {
+    (void)h, (void)m, (void)id, (void)ms;
+    clock_tick();
+}
+
 uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t *name, size_t n) {
     HWND h = (HWND)(uintptr_t)owner;
     uint32_t result = 0;
@@ -231,7 +238,9 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     GetCursorPos(&p);
     SetForegroundWindow(h);  // so the menu closes on an outside click
     theme_begin(h, top);
+    UINT_PTR ticking = SetTimer(NULL, 0, 1000, tick_in_menu);
     uint32_t choice = (uint32_t)TrackPopupMenu(top, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, NULL);
+    KillTimer(NULL, ticking);
     theme_end(h);
     DestroyMenu(top);
     if (choice == STARTUP) toggle_startup();

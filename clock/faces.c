@@ -85,7 +85,8 @@ static int is_favorite(const wchar_t *name) {
 
 // Add or drop one name; other lines stay, whether or not their style is here.
 static void set_favorite(const wchar_t *name, int on) {
-    static wchar_t kept[512][MAX_PATH];
+    wchar_t(*kept)[MAX_PATH] = malloc(512 * sizeof *kept);
+    if (!kept) return;
     int n = 0;
     FILE *file = _wfopen(favorites, L"r, ccs=UTF-8");
     if (file) {
@@ -97,9 +98,11 @@ static void set_favorite(const wchar_t *name, int on) {
     }
     if (on) lstrcpynW(kept[n++], name, MAX_PATH);
     file = _wfopen(favorites, L"w, ccs=UTF-8");
-    if (!file) return;
-    for (int i = 0; i < n; i++) fwprintf(file, L"%ls\n", kept[i]);
-    fclose(file);
+    if (file) {
+        for (int i = 0; i < n; i++) fwprintf(file, L"%ls\n", kept[i]);
+        fclose(file);
+    }
+    free(kept);
 }
 
 // Dark, crimson title bar where Windows offers it.

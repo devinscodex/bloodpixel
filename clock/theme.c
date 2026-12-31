@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include "palette.h"
 
 wchar_t theme_name[64] = L"Blood";
@@ -50,7 +51,7 @@ typedef struct {
     int separator, submenu;
 } Item;
 
-static Item items[ITEMS];
+static Item *items;  // while a menu is open
 static int used;
 static HFONT font;
 static WNDPROC below;
@@ -160,8 +161,13 @@ void theme_begin(HWND owner, HMENU menu) {
         font = CreateFontW(-dpi(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     }
     used = 0;
-    take(menu);
+    items = malloc(ITEMS * sizeof *items);
+    if (items) take(menu);  // else the menu keeps Windows' look
     below = (WNDPROC)SetWindowLongPtrW(owner, GWLP_WNDPROC, (LONG_PTR)drawing);
 }
 
-void theme_end(HWND owner) { SetWindowLongPtrW(owner, GWLP_WNDPROC, (LONG_PTR)below); }
+void theme_end(HWND owner) {
+    SetWindowLongPtrW(owner, GWLP_WNDPROC, (LONG_PTR)below);
+    free(items);
+    items = NULL;
+}

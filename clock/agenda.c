@@ -207,16 +207,17 @@ static void remind(const SYSTEMTIME *now_time) {
 
 // Ring what fell due since the last check, including while the PC slept. A
 // one-time alarm missed while the clock was closed rings at the next start.
-static void CALLBACK check(HWND h, UINT m, UINT_PTR id, DWORD ms) {
-    (void)h, (void)m, (void)id, (void)ms;
+// The clock calls this each time it wakes, so no timer of its own wakes it.
+void clock_tick(void) {
     restore_calendar();
     weather_tick();
     SYSTEMTIME now_time;
     GetLocalTime(&now_time);
     int64_t now = minutes(&now_time);
-    static Alarm a[LIMIT];
     static int looked;
     if (looked && now == checked) return;
+    Alarm *a = malloc(LIMIT * sizeof *a);
+    if (!a) return;
     AcquireSRWLockExclusive(&lock);
     int n = load(a), kept = 0;
     for (int i = 0; i < n; i++) {
@@ -235,6 +236,7 @@ static void CALLBACK check(HWND h, UINT m, UINT_PTR id, DWORD ms) {
     if (kept != n) save(a, kept);
     remind(&now_time);
     ReleaseSRWLockExclusive(&lock);
+    free(a);
     checked = now;
     looked = 1;
 }
@@ -261,7 +263,6 @@ void agenda_init(const wchar_t *beside) {
     reminded = (int)GetPrivateProfileIntW(L"calendar", L"reminded", (int)checked_events, layout);
     // The PC's clock was set back by more than a day.
     if (reminded > checked_events + 1440) reminded = checked_events;
-    SetTimer(NULL, 0, 1000, check);
 }
 
 // Common controls with the current look, loaded on first use only.
@@ -1141,7 +1142,10 @@ static DWORD WINAPI import_file(void *unused) {
     open.nMaxFile = MAX_PATH;
     open.lpstrTitle = L"Import calendar file";
     open.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
-    if (GetOpenFileNameW(&open)) {
+    // Loaded here only: it brings the shell's libraries with it.
+    HMODULE lib = LoadLibraryW(L"comdlg32.dll");
+    BOOL(WINAPI * ask)(OPENFILENAMEW *) = lib ? (void *)GetProcAddress(lib, "GetOpenFileNameW") : NULL;
+    if (ask && ask(&open)) {
         DWORD n = 0;
         char *text = read_all(name, &n);
         Cal *from = text ? cal_parse(text, n) : NULL;
@@ -1414,17 +1418,18 @@ void agenda_ask_timer(HWND clock) {
     if (!InterlockedExchange(&open_timer, 1)) start(ask_timer, NULL);
 }
 
-// The alarms as the menu last listed them.
-static Alarm listed[LIMIT];
+// The alarms as the menu last listed them; allocated at the first menu.
+static Alarm *listed;
 
 // Add "Calendar" and "Alarms" to the clock's menu, and the calendar's setting to
 // its options.
 void agenda_menu(HMENU top, HMENU options) {
+    if (!listed) listed = malloc(LIMIT * sizeof *listed);
     Alarm *a = listed;
     HMENU alarms = CreatePopupMenu();
     AppendMenuW(alarms, MF_STRING, NEW_ALARM, L"New alarm...");
     AcquireSRWLockShared(&lock);
-    int n = load(a);
+    int n = a ? load(a) : 0;
     ReleaseSRWLockShared(&lock);
     if (n) AppendMenuW(alarms, MF_SEPARATOR, 0, NULL);
     for (int i = 0; i < n; i++) {
@@ -1468,7 +1473,8 @@ int agenda_choose(uint32_t choice) {
     } else if (choice == NEW_ALARM) {
         if (!InterlockedExchange(&open_alarm, 1)) start(new_alarm, NULL);
     } else if (choice >= DELETE_ALARM && choice < DELETE_ALARM + LIMIT) {
-        static Alarm a[LIMIT];
+        Alarm *a = malloc(LIMIT * sizeof *a);
+        if (!a) return 1;
         AcquireSRWLockExclusive(&lock);
         // By content: one may have rung, and gone, while the menu was open.
         Alarm *want = &listed[choice - DELETE_ALARM];
@@ -1479,6 +1485,7 @@ int agenda_choose(uint32_t choice) {
             save(a, n - 1);
         }
         ReleaseSRWLockExclusive(&lock);
+        free(a);
     } else return 0;
     return 1;
 }

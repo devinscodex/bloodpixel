@@ -16,6 +16,8 @@ extern service Menu {
     /// 0 when a clock with these settings already runs.
     fn single() -> u32 = "clock_single"
     fn fail() = "clock_fail"
+    /// Ring due alarms and reminders, show the calendar, refresh the weather.
+    fn tick() = "clock_tick"
     /// Wall-clock milliseconds, UTC.
     fn now() -> u64 = "clock_now"
     /// Minutes of a timer asked for with "Custom...", once; else 0.
@@ -335,6 +337,7 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
             let pause = if running { 100u32 } else { period - ms % period }
             if counting { pause = std.num.min(pause.to_u64(), std.num.max(remaining(s.chrono, now), 1u64)).to_u32() }
             let flags = (if s.seconds { 1u32 } else { 0u32 }) + (if s.date { 2u32 } else { 0u32 }) + (if s.top { 4u32 } else { 0u32 }) + (if s.weather { 8u32 } else { 0u32 }) + (if s.lock { 16u32 } else { 0u32 }) + (if style.swap { 32u32 } else { 0u32 }) + (if s.dials { 64u32 } else { 0u32 }) + (if running { 128u32 } else { 0u32 }) + s.numerals * 256u32 + (if counting { 4096u32 } else { 0u32 }) + (if running || s.chrono.sw_held != 0u64 { 8192u32 } else { 0u32 }) + s.live * 16384u32 + (if s.drains { 65536u32 } else { 0u32 })
+            Menu.tick()
             event = bpx.Window.wait(pause)
             if event == 0u32 && counting && remaining(s.chrono, Menu.now()) == 0u64 { event = TIMED }
             if event == bpx.MENU {
