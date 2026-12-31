@@ -120,8 +120,10 @@ static void release(Item *it) {
 
 // ---- reading an event ----
 
-// "YYYYMMDD[THHMMSS[Z]]" as local time; a TZID is taken as local. 0 if not one,
-// 1 for a date, 2 with a time.
+static int weekday_of(int64_t day) { return (int)((day % 7 + 11) % 7); }  // 0 is Sunday
+
+// "YYYYMMDD[THHMMSS[Z]]" as local time, a TZID ignored (see zoned). 0 if not
+// one, 1 for a date, 2 with a time.
 static int when(const char *s, int64_t *out, int raw[3]) {
     int y, m, d, h = 0, min = 0, sec = 0;
     if (sscanf(s, "%4d%2d%2d", &y, &m, &d) != 3 || y < 1 || m < 1 || m > 12 || d < 1 || d > cal_days_in(y, m)) return 0;
@@ -134,6 +136,113 @@ static int when(const char *s, int64_t *out, int raw[3]) {
         if (t) *out = cal_minutes(t->tm_year + 1900, t->tm_mon + 1, t->tm_mday, t->tm_hour, t->tm_min);
     }
     return 1 + timed;
+}
+
+// The first of a VTIMEZONE's offsets, "+hhmm", as minutes east.
+static int offset_of(const char *s) {
+    int hours = 0, mins = 0, sign = *s == '-' ? -1 : 1;
+    if (*s == '+' || *s == '-') s++;
+    sscanf(s, "%2d%2d", &hours, &mins);
+    return sign * (hours * 60 + mins);
+}
+
+// The day a yearly "BYMONTH=3;BYDAY=2SU" rule gives in `year`, from the onset's
+// own date where the rule does not say.
+static int64_t onset_day(const char *rrule, int year, int month, int day) {
+    static const char *const names[] = {"SU", "MO", "TU", "WE", "TH", "FR", "SA"};
+    const char *p = strstr(rrule, "BYMONTH=");
+    if (p) month = atoi(p + 8);
+    if (month < 1 || month > 12) month = 1;
+    if ((p = strstr(rrule, "BYDAY="))) {
+        char *name;
+        int nth = (int)strtol(p + 6, &name, 10);
+        for (int w = 0; w < 7; w++)
+            if (begins(name, names[w])) {
+                if (nth < 0) {
+                    int64_t last = days_of(year, month, cal_days_in(year, month));
+                    return last - (weekday_of(last) - w + 7) % 7 + 7 * (nth + 1);
+                }
+                int64_t first = days_of(year, month, 1);
+                return first + (w - weekday_of(first) + 7) % 7 + 7 * (nth ? nth - 1 : 0);
+            }
+    }
+    return days_of(year, month, day);
+}
+
+// Minutes east of UTC at local time `at` in the calendar's VTIMEZONE `id`
+// (`n` characters); 0 when the calendar has no such zone.
+static int zone_offset(const Cal *c, const char *id, size_t n, int64_t at, int *east) {
+    int zone = 0, mine = 0, found = 0, to = 0, from = 0, year, month, day;
+    int64_t latest = INT64_MIN, earliest = INT64_MAX, start = 0;
+    const char *rrule = NULL;
+    cal_date(at, &year, &month, &day);
+    for (int i = 0; i < c->n; i++) {
+        if (c->item[i].is_event) continue;
+        const char *line = c->item[i].text.line[0], *v;
+        if (is(line, "BEGIN:VTIMEZONE")) zone = 1;
+        else if (is(line, "END:VTIMEZONE")) {
+            if (mine) break;
+            zone = 0;
+        } else if (!zone) continue;
+        else if ((v = value(line, "TZID"))) mine = strlen(v) == n && !memcmp(v, id, n);
+        else if (!mine) continue;
+        else if (is(line, "BEGIN:STANDARD") || is(line, "BEGIN:DAYLIGHT")) start = INT64_MIN, rrule = NULL, to = from = 0;
+        else if ((v = value(line, "DTSTART"))) when(v, &start, NULL);
+        else if ((v = value(line, "TZOFFSETTO"))) to = offset_of(v);
+        else if ((v = value(line, "TZOFFSETFROM"))) from = offset_of(v);
+        else if ((v = value(line, "RRULE"))) rrule = v;
+        else if ((is(line, "END:STANDARD") || is(line, "END:DAYLIGHT")) && start != INT64_MIN) {
+            int64_t onset = start;
+            if (rrule) {
+                int y, m, d, last_year = year;
+                const char *until = strstr(rrule, "UNTIL=");
+                int64_t stop = INT64_MAX;
+                if (until) when(until + 6, &stop, NULL);
+                if (stop < at) cal_date(stop, &last_year, &m, &d);
+                cal_date(start, &y, &m, &d);
+                int in_day = (int)(start - days_of(y, m, d) * 1440);
+                // This year's onset, or last year's when it is still to come.
+                for (int back = 0; back < 2; back++) {
+                    onset = onset_day(rrule, last_year - back, m, d) * 1440 + in_day;
+                    if (onset <= at && onset <= stop) break;
+                }
+                if (onset < start) onset = start;
+            }
+            if (onset <= at && onset > latest) latest = onset, *east = to, found = 1;
+            if (start < earliest) {
+                earliest = start;
+                if (!found) *east = from;
+            }
+        }
+    }
+    return mine && (found || earliest != INT64_MAX);
+}
+
+// `when` for the value `v` of the property `line`, honouring its TZID by the
+// calendar's own VTIMEZONE; without one the time is taken as local.
+static int zoned(const Cal *c, const char *line, const char *v, int64_t *out, int raw[3]) {
+    int kind = when(v, out, raw);
+    size_t len = strcspn(v, ",");
+    if (kind != 2 || (len && upper(v[len - 1]) == 'Z')) return kind;
+    for (const char *p = line; p < v; p++) {
+        if (!begins(p, ";TZID=")) continue;
+        p += 6;
+        int quoted = *p == '"';
+        p += quoted;
+        size_t n = strcspn(p, quoted ? "\"" : ";:");
+        int east;
+        if (zone_offset(c, p, n, *out, &east)) {
+            char utc[20];
+            int y, m, d;
+            int64_t at = *out - east;
+            cal_date(at, &y, &m, &d);
+            int in_day = (int)(at - days_of(y, m, d) * 1440);
+            snprintf(utc, sizeof utc, "%04d%02d%02dT%02d%02d00Z", y, m, d, in_day / 60, in_day % 60);
+            when(utc, out, NULL);
+        }
+        break;
+    }
+    return kind;
 }
 
 // "[+-]P[nW][nD][T[nH][nM][nS]]" in minutes; 0 if not a duration.
@@ -173,12 +282,28 @@ static void unescape(char *out, size_t n, const char *s) {
     out[at] = 0;
 }
 
-// Follow an RRULE, or mark it unsupported. BY parts are accepted when they only
-// restate the start date `raw`.
+static const char *const day_name[] = {"SU", "MO", "TU", "WE", "TH", "FR", "SA"};
+
+// Days of a "MO,WE,FR" list as bits, bit 0 Sunday; 0 for anything else.
+static int days_named(const char *s) {
+    int days = 0;
+    while (*s) {
+        int d = 0;
+        while (d < 7 && !begins(s, day_name[d])) d++;
+        if (d == 7 || (s[2] && s[2] != ',')) return 0;
+        days |= 1 << d;
+        s += s[2] ? 3 : 2;
+    }
+    return days;
+}
+
+// Follow an RRULE, or mark it unsupported. A weekly rule may name its days; the
+// other BY parts are accepted when they only restate the start date `raw`.
 static void rule(Event *e, const char *s, const int raw[3]) {
-    static const char *const day[] = {"SU", "MO", "TU", "WE", "TH", "FR", "SA"};
-    int repeat = 0, interval = 1, count = 0, ok = 1, by_day = 0, by_month_day = 0, by_month = 0;
-    int weekday = (int)((days_of(raw[0], raw[1], raw[2]) % 7 + 11) % 7);
+    int repeat = 0, interval = 1, count = 0, ok = 1, by_month_day = 0, by_month = 0;
+    int weekday = weekday_of(days_of(raw[0], raw[1], raw[2])), days = 0, week_start = 1;
+    const char *by_day = NULL;
+    char list[64] = "";
     int64_t until = 0;
     while (*s) {
         char part[64];
@@ -196,17 +321,28 @@ static void rule(Event *e, const char *s, const int raw[3]) {
             int kind = when(v, &until, NULL);
             if (kind == 1) until += 1439;
             ok &= kind != 0;
-        } else if (is(part, "BYDAY")) by_day = 1, ok &= is(v, day[weekday]);
+        } else if (is(part, "BYDAY")) by_day = strcpy(list, v);
         else if (is(part, "BYMONTHDAY")) by_month_day = 1, ok &= !strchr(v, ',') && atoi(v) == raw[2];
         else if (is(part, "BYMONTH")) by_month = 1, ok &= !strchr(v, ',') && atoi(v) == raw[1];
-        else if (!is(part, "WKST")) ok = 0;
+        else if (is(part, "WKST")) week_start = days_named(v);
+        else ok = 0;
     }
-    if (repeat == REPEAT_WEEKLY) ok &= !by_month_day && !by_month;
+    if (repeat == REPEAT_WEEKLY) {
+        ok &= !by_month_day && !by_month;
+        if (by_day) days = days_named(by_day), ok &= days >> weekday & 1;
+    }
     if (repeat == REPEAT_MONTHLY) ok &= !by_day && !by_month;
     // BYMONTHDAY alone would repeat a yearly rule every month.
     if (repeat == REPEAT_YEARLY) ok &= !by_day && (!by_month_day || by_month);
     if (!ok || !repeat || interval < 1 || interval > 1000) { e->unsupported = 1; return; }
     e->repeat = repeat, e->interval = interval, e->count = count, e->until = until;
+    if (!days) return;
+    // The rule's days are the start zone's; the local date may be a day off.
+    int shift = (weekday_of(days_of(e->year, e->month, e->day)) - weekday + 7) % 7;
+    e->weekdays = (days << shift | days >> (7 - shift)) & 127;
+    int first = 0;
+    while (first < 6 && !(week_start >> first & 1)) first++;
+    e->week_start = (first + shift) % 7;
 }
 
 // Where the VALARM starting at line i ends.
@@ -269,7 +405,7 @@ static char *key_of(const Lines *l) {
     return key;
 }
 
-static int read_event(Item *it) {
+static int read_event(const Cal *c, Item *it) {
     Lines *l = &it->text;
     Event *e = &it->e;
     memset(e, 0, sizeof *e);
@@ -284,7 +420,9 @@ static int read_event(Item *it) {
     int64_t start = 0;
     int raw[3];
     v = find(l, "DTSTART", NULL);
-    int kind = v ? when(v, &start, raw) : 0;
+    int at = 0;
+    find(l, "DTSTART", &at);
+    int kind = v ? zoned(c, l->line[at], v, &start, raw) : 0;
     if (kind) {
         cal_date(start, &e->year, &e->month, &e->day);
         e->all_day = kind == 1;
@@ -302,9 +440,9 @@ static int read_event(Item *it) {
     return it->key != NULL;
 }
 
-static int leave_out(Item *it, const char *date) {
+static int leave_out(const Cal *c, Item *it, const char *line, const char *date) {
     int64_t at;
-    if (!when(date, &at, NULL)) return 1;
+    if (!zoned(c, line, date, &at, NULL)) return 1;
     int y, m, d, *grown = realloc(it->skip, (size_t)(it->skips + 1) * sizeof *grown);
     if (!grown) return 0;
     cal_date(at, &y, &m, &d);
@@ -331,7 +469,7 @@ static int relink(Cal *c) {
             else if (begins(line, "END:")) depth--;
             else if (!depth && (v = value(line, "EXDATE")))
                 for (; v; v = strchr(v, ',') ? strchr(v, ',') + 1 : NULL)
-                    if (!leave_out(it, v)) return 0;
+                    if (!leave_out(c, it, line, v)) return 0;
         }
     }
     for (int i = 0; i < c->events; i++) {
@@ -339,9 +477,11 @@ static int relink(Cal *c) {
         const char *instance = strchr(one->key, '\n') + 1;
         if (!*instance) continue;
         size_t n = (size_t)(instance - one->key);
-        for (int j = 0; j < c->events; j++) {
+        int at = 0;
+        const char *v = find(&one->text, "RECURRENCE-ID", &at);
+        for (int j = 0; v && j < c->events; j++) {
             Item *series = &c->item[c->event[j]];
-            if (!strncmp(series->key, one->key, n) && !series->key[n] && !leave_out(series, instance)) return 0;
+            if (!strncmp(series->key, one->key, n) && !series->key[n] && !leave_out(c, series, one->text.line[at], v)) return 0;
         }
     }
     return 1;
@@ -417,7 +557,6 @@ Cal *cal_parse(const char *text, size_t n) {
                 if (it) {
                     it->text = open, it->is_event = 1;
                     memset(&open, 0, sizeof open);
-                    ok = read_event(it);
                 } else ok = 0;
             }
         } else {
@@ -436,6 +575,9 @@ Cal *cal_parse(const char *text, size_t n) {
             ok = it && add(&it->text, empty[i]);
         }
     }
+    // Read once all is in: a time zone may follow the events that use it.
+    for (int i = 0; ok && i < c->n; i++)
+        if (c->item[i].is_event) ok = read_event(c, &c->item[i]);
     if (!ok || !relink(c)) cal_free(c), c = NULL;
     return c;
 }
@@ -493,8 +635,20 @@ int cal_occurs(const Cal *c, int i, int y, int m, int d) {
     } else {
         int nth = 0;  // how many came before
         if (e->repeat == REPEAT_WEEKLY) {
-            if ((day - first) % (7 * e->interval)) return 0;
-            nth = (int)((day - first) / (7 * e->interval));
+            int days = e->weekdays ? e->weekdays : 1 << weekday_of(first);
+            int week_start = e->weekdays ? e->week_start : weekday_of(first);
+            if (!(days >> weekday_of(day) & 1)) return 0;
+            // Days of the first week that lie before the start, and of this one before the day.
+            int lead = (weekday_of(first) - week_start + 7) % 7, into = (weekday_of(day) - week_start + 7) % 7;
+            int64_t week = (day - first + lead) / 7;
+            if (week % e->interval) return 0;
+            int per = 0;
+            for (int k = 0; k < 7; k++) {
+                int set = days >> (week_start + k) % 7 & 1;
+                per += set;
+                nth += set * ((k < into) - (k < lead));
+            }
+            nth += (int)(week / e->interval) * per;
         } else {
             // Months or years without the start's day are passed over.
             int step = e->interval * (e->repeat == REPEAT_YEARLY ? 12 : 1);
@@ -573,16 +727,17 @@ static void stamp(char out[24], const Event *e) {
     else snprintf(out, 24, "%04d%02d%02dT%02d%02d00", e->year, e->month, e->day, e->hour, e->minute);
 }
 
-static int set_start(Lines *l, const Event *old, const Event *e) {
+static int set_start(const Cal *c, Lines *l, const Event *old, const Event *e) {
     char text[24];
     stamp(text, e);
     // DTEND would be left behind: keep the length as a DURATION instead.
-    const char *end = find(l, "DTEND", NULL);
+    int end_at = 0;
+    const char *end = find(l, "DTEND", &end_at);
     int64_t until;
     if (old && old->all_day != e->all_day) {
         set(l, "DURATION", NULL, NULL);
         set(l, "DTEND", NULL, NULL);
-    } else if (end && when(end, &until, NULL)) {
+    } else if (end && zoned(c, l->line[end_at], end, &until, NULL)) {
         int64_t length = until - cal_minutes(old->year, old->month, old->day, old->hour, old->minute);
         char span[32];
         if (e->all_day) snprintf(span, sizeof span, "P%lldD", (long long)(length / 1440));
@@ -692,11 +847,11 @@ int cal_put(Cal *c, int i, const Event *e) {
     int retimed = moved || was->all_day != e->all_day || (!e->all_day && (was->hour != e->hour || was->minute != e->minute));
     int64_t start = cal_minutes(e->year, e->month, e->day, e->all_day ? 0 : e->hour, e->all_day ? 0 : e->minute);
     if ((!was || strcmp(was->summary, e->summary)) && !set_summary(l, e->summary)) return -1;
-    if (retimed && !set_start(l, was, e)) return -1;
+    if (retimed && !set_start(c, l, was, e)) return -1;
     if (was ? was->repeat != e->repeat || (moved && e->repeat) : e->repeat != REPEAT_NONE)
         if (!set_rule(l, was, e)) return -1;
     if ((was ? was->reminder != e->reminder : e->reminder != NO_REMINDER) && !set_reminder(l, start, e->reminder)) return -1;
-    if (!read_event(&c->item[at]) || !relink(c)) return -1;
+    if (!read_event(c, &c->item[at]) || !relink(c)) return -1;
     for (int k = 0; k < c->events; k++)
         if (c->event[k] == at) return k;
     return -1;
@@ -709,7 +864,7 @@ void cal_remove(Cal *c, int i) {
     size_t n = (size_t)(strchr(key, '\n') - key) + 1;
     if (key[n]) {  // one instance of a series: cancelled, so the series skips it
         set(&it->text, "STATUS", "STATUS:", "CANCELLED");
-        read_event(it);
+        read_event(c, it);
     } else {  // and the instances changed on their own
         for (int k = c->n - 1; k >= 0; k--) {
             Item *other = &c->item[k];
@@ -724,8 +879,43 @@ void cal_remove(Cal *c, int i) {
     relink(c);
 }
 
+// The line of the VTIMEZONE that starts at item `i` naming it, or NULL.
+static const char *zone_name(const Cal *c, int i) {
+    for (; i < c->n && !c->item[i].is_event; i++) {
+        const char *v = value(c->item[i].text.line[0], "TZID");
+        if (v) return v;
+        if (is(c->item[i].text.line[0], "END:VTIMEZONE")) break;
+    }
+    return NULL;
+}
+
+// Take over the time zones the calendar does not yet have, ahead of its events.
+static int import_zones(Cal *c, const Cal *from) {
+    for (int i = 0; i < from->n; i++) {
+        if (from->item[i].is_event || !is(from->item[i].text.line[0], "BEGIN:VTIMEZONE")) continue;
+        const char *name = zone_name(from, i);
+        if (!name) continue;
+        int have = 0;
+        for (int k = 0; !have && k < c->n; k++)
+            if (!c->item[k].is_event && is(c->item[k].text.line[0], "BEGIN:VTIMEZONE")) {
+                const char *other = zone_name(c, k);
+                have = other && !strcmp(other, name);
+            }
+        if (have) continue;
+        int at = 0, end = tail(c);
+        while (at < end && !c->item[at].is_event) at++;
+        for (int j = i; j < from->n && !from->item[j].is_event; j++) {
+            Item *it = grow(c, at++);
+            if (!it || !add(&it->text, from->item[j].text.line[0])) return 0;
+            if (is(it->text.line[0], "END:VTIMEZONE")) break;
+        }
+    }
+    return 1;
+}
+
 int cal_import(Cal *c, const Cal *from, Imported *done) {
     memset(done, 0, sizeof *done);
+    if (!import_zones(c, from)) return 0;
     for (int i = 0; i < from->events; i++) {
         const Item *source = &from->item[from->event[i]];
         Lines lines = {0};
@@ -752,7 +942,7 @@ int cal_import(Cal *c, const Cal *from, Imported *done) {
             done->added++;
         }
         it->text = lines;
-        if (!read_event(it)) return 0;
+        if (!read_event(c, it)) return 0;
         done->single += it->e.unsupported;
     }
     return relink(c);

@@ -315,6 +315,8 @@ typedef struct {
 static Face *faces;
 static uint32_t *shown_faces, shown_count;  // indices that pass the tab and search
 static int tab, scroll, hover, hover_drop, drag_bar, chosen_at;
+static int grab;  // where on the scroll bar's thumb it was taken
+static int tab_wide[TABS];  // 0: no such tab
 static wchar_t opened_with[MAX_PATH];  // the face Escape goes back to
 static HWND search;
 static HFONT title_font, text_font;
@@ -483,15 +485,42 @@ static void drips(void *g, int width, int top) {
     gp.delete_brush(brush);
 }
 
+// Each tab as wide as its name asks; returns the client width they need.
+static int measure_tabs(void) {
+    HDC dc = GetDC(NULL);
+    HGDIOBJ old = SelectObject(dc, text_font);
+    int all = scaled(PAD * 2 - 8);
+    for (int i = 0; i < TABS; i++) {
+        SIZE s = {0};
+        const wchar_t *name = tab_names[i];
+        if (name[0]) GetTextExtentPoint32W(dc, name, lstrlenW(name), &s);
+        tab_wide[i] = name[0] ? max(s.cx + scaled(28), scaled(52)) : 0;
+        if (name[0]) all += tab_wide[i] + scaled(8);
+    }
+    SelectObject(dc, old);
+    ReleaseDC(NULL, dc);
+    return all;
+}
+
 static RECT tab_rect(int i) {
-    int widths[TABS] = {104, 112, 0, 0, 0, 0, 82, 52};
-    for (int g = 0; g < GROUPS; g++)
-        if (groups[g][0]) widths[TAB_GROUP + g] = 72;
     RECT r = {scaled(PAD), scaled(58), 0, scaled(86)};
     for (int n = 0; n < i; n++)
-        if (widths[n]) r.left += scaled(widths[n] + 8);
-    r.right = r.left + scaled(widths[i]);
+        if (tab_wide[n]) r.left += tab_wide[n] + scaled(8);
+    r.right = r.left + tab_wide[i];
     return r;
+}
+
+// The scroll bar's track and its thumb; meaningful while the cards overflow.
+static void bar_rects(HWND h, RECT *track, RECT *thumb) {
+    RECT client;
+    GetClientRect(h, &client);
+    SetRect(track, client.right - scaled(12), scaled(HEADER) + scaled(4), client.right - scaled(3), client.bottom - scaled(4));
+    int over = overflow(h), length = track->bottom - track->top;
+    int bar = over ? (int)((long long)length * length / (length + over)) : length;
+    if (bar < scaled(36)) bar = scaled(36);
+    *thumb = *track;
+    thumb->top += over ? (int)((long long)(length - bar) * scroll / over) : 0;
+    thumb->bottom = thumb->top + bar;
 }
 
 static void text_in(HDC dc, const wchar_t *s, RECT r, COLORREF color, HFONT f, UINT how) {
@@ -557,12 +586,11 @@ static void paint(HWND h, HDC screen) {
         else
             ring(g, r.left, r.top, r.right - r.left, r.bottom - r.top, scaled(13), ARGB(255, INK_DEEP), 1.5f);
     }
-    int over = overflow(h);
-    if (over) {
-        int track = client.bottom - scaled(HEADER) - scaled(8);
-        int bar = track * track / (track + over);
-        if (bar < scaled(30)) bar = scaled(30);
-        fill_round(g, client.right - scaled(10), scaled(HEADER) + scaled(4) + (int)((long long)(track - bar) * scroll / over), scaled(6), bar, scaled(3), ARGB(255, INK_DEEP));
+    if (overflow(h)) {
+        RECT track, thumb;
+        bar_rects(h, &track, &thumb);
+        fill_round(g, track.left, track.top, track.right - track.left, track.bottom - track.top, scaled(4), ARGB(255, INK_HOVER));
+        fill_round(g, thumb.left, thumb.top, thumb.right - thumb.left, thumb.bottom - thumb.top, scaled(4), drag_bar ? ARGB(255, INK_TEXT) : ARGB(255, INK_ACCENT));
     }
     gp.delete_graphics(g);
     RECT title = {scaled(PAD), scaled(10), client.right - scaled(PAD * 2 + SEARCH_W), scaled(48)};
@@ -632,6 +660,7 @@ static void place_search(HWND h) {
 }
 
 static HBRUSH field;  // the search box's background
+static int tabs_need;  // the window width that shows every tab
 
 static LRESULT CALLBACK picker_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
@@ -650,7 +679,7 @@ static LRESULT CALLBACK picker_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         if (search) place_search(h), clamp(h), InvalidateRect(h, NULL, FALSE);
         return 0;
     case WM_GETMINMAXINFO:
-        ((MINMAXINFO *)l)->ptMinTrackSize.x = scaled(520);
+        ((MINMAXINFO *)l)->ptMinTrackSize.x = max(scaled(520), tabs_need);
         ((MINMAXINFO *)l)->ptMinTrackSize.y = scaled(400);
         return 0;
     case WM_CTLCOLOREDIT:
@@ -677,9 +706,11 @@ static LRESULT CALLBACK picker_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
                 return 0;
             }
         }
-        RECT client;
-        GetClientRect(h, &client);
-        if (p.x > client.right - scaled(14) && p.y > scaled(HEADER) && overflow(h)) {
+        RECT track, thumb;
+        bar_rects(h, &track, &thumb);
+        if (p.x >= track.left - scaled(4) && p.y > scaled(HEADER) && overflow(h)) {
+            // Taken where it is held; a click beside it brings its middle there.
+            grab = p.y >= thumb.top && p.y < thumb.bottom ? p.y - thumb.top : (thumb.bottom - thumb.top) / 2;
             drag_bar = 1;
             SetCapture(h);
             SendMessageW(h, WM_MOUSEMOVE, w, l);
@@ -691,14 +722,18 @@ static LRESULT CALLBACK picker_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_LBUTTONUP:
-        if (drag_bar) drag_bar = 0, ReleaseCapture();
+        if (drag_bar) ReleaseCapture();
+        return 0;
+    case WM_CAPTURECHANGED:
+        drag_bar = 0;
+        InvalidateRect(h, NULL, FALSE);
         return 0;
     case WM_MOUSEMOVE: {
         if (drag_bar) {
-            RECT client;
-            GetClientRect(h, &client);
-            int track = client.bottom - scaled(HEADER);
-            scroll = (int)((long long)(p.y - scaled(HEADER)) * overflow(h) / (track > 0 ? track : 1));
+            RECT track, thumb;
+            bar_rects(h, &track, &thumb);
+            int travel = (track.bottom - track.top) - (thumb.bottom - thumb.top);
+            scroll = travel > 0 ? (int)((long long)(p.y - grab - track.top) * overflow(h) / travel) : 0;
             clamp(h);
             InvalidateRect(h, NULL, FALSE);
             return 0;
@@ -752,6 +787,7 @@ static DWORD WINAPI picker(void *unused) {
     }
     title_font = make_font(25, FW_BOLD, L"Georgia");
     text_font = make_font(13, FW_NORMAL, L"Segoe UI");
+    int tabs_client = measure_tabs();
     WNDCLASSW c = {0};
     c.lpfnWndProc = picker_proc;
     c.hCursor = LoadCursorW(NULL, IDC_ARROW);
@@ -761,14 +797,18 @@ static DWORD WINAPI picker(void *unused) {
     // three rows tall.
     lstrcpyW(opened_with, current);
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
-    RECT r = {0, 0, scaled(CELL_W * 4 + PAD * 3), scaled(HEADER + CELL_H * 3 + PAD)};
+    RECT r = {0, 0, max(scaled(CELL_W * 4 + PAD * 3), tabs_client), scaled(HEADER + CELL_H * 3 + PAD)};
     AdjustWindowRectEx(&r, style, FALSE, WS_EX_TOPMOST);
     int w = r.right - r.left, tall = r.bottom - r.top;
+    RECT bare = {0, 0, tabs_client, 0};
+    AdjustWindowRectEx(&bare, style, FALSE, WS_EX_TOPMOST);
+    tabs_need = bare.right - bare.left;
     RECT face;
     GetWindowRect(clock_window, &face);
     MONITORINFO screen = {sizeof screen};
     GetMonitorInfoW(MonitorFromWindow(clock_window, MONITOR_DEFAULTTONEAREST), &screen);
     if (tall > screen.rcWork.bottom - screen.rcWork.top) tall = screen.rcWork.bottom - screen.rcWork.top;
+    if (w > screen.rcWork.right - screen.rcWork.left) w = screen.rcWork.right - screen.rcWork.left;
     POINT at = {face.right + scaled(8), face.top};
     if (at.x + w > screen.rcWork.right) at.x = face.left - w - scaled(8);
     if (at.x < screen.rcWork.left) at.x = screen.rcWork.left;

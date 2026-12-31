@@ -7,7 +7,7 @@ extern service Menu {
     fn menu(window: u64, zoom: u32, flags: u32, style: [u8]) -> u32 = "clock_menu"
     /// The style picked in the menu; returns its length.
     fn chosen(mut name: [u8]) -> u32 = "clock_chosen"
-    /// The lines under the face from row `top`: 1 the date, 2 the weather.
+    /// The plate under the face from row `top`: 1 the date, 2 the weather.
     fn strip(mut pixels: [u8], w: u32, top: u32, lines: u32) = "clock_strip"
     /// The twelve numerals of a font set, white on the clear `w` square `cover`.
     fn glyphs(mut cover: [u8], w: u32, set: u32, cx: f32, cy: f32, radius: f32) = "clock_glyphs"
@@ -198,7 +198,9 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
         let lines = (if s.date { 1u32 } else { 0u32 }) + (if s.weather { 2u32 } else { 0u32 })
         // The readout's row sits between the face and the date.
         let row = if timing(s.chrono) { BAR } else { 0u64 }
-        let height = side + row + (if s.date { BAR } else { 0u64 }) + (if s.weather { BAR } else { 0u64 })
+        // The date and weather lines grow with the clock.
+        let line = std.num.max(side / 10u64, 20u64)
+        let height = side + row + (if s.date { line } else { 0u64 }) + (if s.weather { line } else { 0u64 })
         let running = s.chrono.sw_start != 0u64
         let counting = s.chrono.timer_length != 0u64
         if bpx.Window.open(side.to_u32(), height.to_u32(), s.x, s.y) == 0u32 {

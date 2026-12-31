@@ -340,8 +340,22 @@ void clock_glyphs(uint8_t *p, size_t n, uint32_t w, uint32_t set, float cx, floa
     DeleteDC(dc);
 }
 
-// The date and weather in the system font, light on a dark strip, from row
-// `top` down, one line each.
+// How much of the pixel centred on (x, y) lies in the rounded box.
+static double inside(double x, double y, double left, double top, double right, double bottom, double radius) {
+    double dx = fmax(fmax(left + radius - x, x - (right - radius)), 0);
+    double dy = fmax(fmax(top + radius - y, y - (bottom - radius)), 0);
+    double cover = radius + 0.5 - sqrt(dx * dx + dy * dy);
+    cover = fmin(cover, fmin(x - left, right - x) + 0.5);
+    cover = fmin(cover, fmin(y - top, bottom - y) + 0.5);
+    return fmax(0, fmin(1, cover));
+}
+
+static HFONT strip_font(int size) {
+    return CreateFontW(-size, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
+}
+
+// The date and weather on a rounded plate in the theme's colours, from row
+// `top` down, one line each, in letters that fit the line and the width.
 void clock_strip(uint8_t *p, size_t n, uint32_t w, uint32_t top, uint32_t lines) {
     size_t row = (size_t)w * 4;
     uint32_t count = (lines & 1) + (lines >> 1 & 1);
@@ -365,21 +379,52 @@ void clock_strip(uint8_t *p, size_t n, uint32_t w, uint32_t top, uint32_t lines)
     HBITMAP b = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&mask, NULL, 0);
     if (b) {
         HGDIOBJ old = SelectObject(dc, b);
-        HGDIOBJ font = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(255, 255, 255));
+        int each = (int)(h / count), pad = each / 2, size = each * 5 / 8, widest = 0;
         for (uint32_t i = 0; i < count; i++) {
-            RECT r = {2, (LONG)(h * i / count), (LONG)w - 2, (LONG)(h * (i + 1) / count)};
+            int fit = size;
+            HFONT font = strip_font(fit);
+            HGDIOBJ was = SelectObject(dc, font);
+            SIZE s = {0};
+            GetTextExtentPoint32W(dc, text[i], lstrlenW(text[i]), &s);
+            int room = (int)w - pad - 4;
+            if (s.cx > room && room > 0) {  // a long report: smaller letters
+                fit = size * room / s.cx;
+                SelectObject(dc, was);
+                DeleteObject(font);
+                font = strip_font(fit);
+                SelectObject(dc, font);
+                GetTextExtentPoint32W(dc, text[i], lstrlenW(text[i]), &s);
+            }
+            if (s.cx > widest) widest = s.cx;
+            RECT r = {2, (LONG)(each * i), (LONG)w - 2, (LONG)(each * (i + 1))};
             DrawTextW(dc, text[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            SelectObject(dc, was);
+            DeleteObject(font);
         }
         GdiFlush();
-        for (size_t i = 0; i < (size_t)h * row; i += 4) {
-            uint32_t c = mask[i + 1], back = 200;
-            uint8_t *out = p + (size_t)top * row + i;
-            out[0] = out[1] = out[2] = (uint8_t)(c * 238 / 255);
-            out[3] = (uint8_t)(back + (255 - back) * c / 255);
-        }
-        SelectObject(dc, font);
+        double wide_by = fmin(widest + pad * 2, w), left = (w - wide_by) / 2, radius = fmin(each * 0.45, h / 2.0 - 1);
+        double edge = fmax(1, each / 20.0);
+        uint32_t card = shade(INK_CARD), rim = shade(INK_ACCENT), ink = shade(INK_TEXT);
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) {
+                size_t i = ((size_t)y * w + x) * 4;
+                double px = x + 0.5, py = y + 0.5;
+                double plate = inside(px, py, left, 1, left + wide_by, h - 1.0, radius);
+                double core = inside(px, py, left + edge, 1 + edge, left + wide_by - edge, h - 1.0 - edge, radius - edge);
+                double glyph = mask[i + 1] / 255.0;
+                // The letters over the plate, the plate's middle over its rim.
+                double a = plate * 0.93;
+                a = glyph + a * (1 - glyph);
+                uint8_t *out = p + (size_t)top * row + i;
+                for (int c = 0; c < 3; c++) {
+                    int shift = 16 - c * 8;
+                    double fill = plate > 0 ? ((rim >> shift & 255) * (plate - core) + (card >> shift & 255) * core) / plate : 0;
+                    out[c] = (uint8_t)((ink >> shift & 255) * glyph + fill * plate * 0.93 * (1 - glyph) + 0.5);
+                }
+                out[3] = (uint8_t)(a * 255 + 0.5);
+            }
         SelectObject(dc, old);
         DeleteObject(b);
     }

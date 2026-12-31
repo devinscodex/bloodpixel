@@ -36,6 +36,8 @@ typedef struct {
 static wchar_t path[MAX_PATH], layout[MAX_PATH], place_file[MAX_PATH], store[MAX_PATH];
 static volatile LONG open_place;
 static volatile LONG shown, attached;
+enum { MONTH, YEAR, PLAN };  // one month, twelve small ones, or a row each
+static volatile LONG view;
 static HWND anchor;  // the clock's window
 static SRWLOCK lock = SRWLOCK_INIT;
 static int64_t checked;  // local time of the last check, in minutes
@@ -96,14 +98,7 @@ static void save(const Alarm *a, int n) {
     fclose(file);
 }
 
-static DWORD WINAPI ring(void *p) {
-    Alarm *a = p;
-    wchar_t title[32];
-    wsprintfW(title, L"Alarm %02d:%02d", a->hour, a->minute);
-    MessageBoxW(NULL, a->text[0] ? a->text : L"Alarm", title, MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
-    HeapFree(GetProcessHeap(), 0, a);
-    return 0;
-}
+static DWORD WINAPI ring(void *p);  // the window, with the others below
 
 static void start(LPTHREAD_START_ROUTINE run, void *arg) {
     HANDLE t = CreateThread(NULL, 0, run, arg, 0, NULL);
@@ -256,6 +251,8 @@ void agenda_init(const wchar_t *beside) {
     }
     shown = (LONG)GetPrivateProfileIntW(L"calendar", L"shown", 0, layout);
     attached = (LONG)GetPrivateProfileIntW(L"calendar", L"attached", 1, layout);
+    view = (LONG)GetPrivateProfileIntW(L"calendar", L"view", MONTH, layout);
+    if (view < MONTH || view > PLAN) view = MONTH;
     SYSTEMTIME t;
     GetLocalTime(&t);
     checked = minutes(&t);
@@ -377,9 +374,6 @@ static void remember(const wchar_t *key, int value) {
 
 // The month on show, and where the calendar's parts are.
 static int year, month;
-enum { MONTH, YEAR, PLAN };  // one month, twelve small ones, or a row each
-static volatile LONG view;
-
 enum { HEAD = 40, DAYS = 22, ROWS = 6, MINI_W = 156, MINI_H = 138, EDGE = 12, YEAR_W = EDGE * 2 + MINI_W * 4, YEAR_H = HEAD + 14 + MINI_H * 3,
        LABEL = 40, COLUMN = 19, COLUMNS = 37, LINE = 25, PLAN_W = EDGE * 2 + LABEL + COLUMN * COLUMNS, PLAN_H = HEAD + 14 + DAYS + LINE * 12 + 10 };
 
@@ -692,6 +686,7 @@ static int day_at(HWND h, int x, int y, int *open) {
 
 // Switch views, keeping the window on screen.
 static void reshape(HWND h) {
+    remember(L"view", view);
     if (attached) dock(h);
     else {
         RECT r;
@@ -1128,6 +1123,108 @@ static void open_day(int date) {
     else if (day_window) PostMessageW(day_window, WM_APP, 0, 0), SetForegroundWindow(day_window);
 }
 
+// ---- ringing ----
+
+enum { SNOOZE_ID = 300, SNOOZE_MINUTES = 10 };
+
+// Again in ten minutes, as a one-time alarm, so it outlives the program.
+static int snooze(const Alarm *rung) {
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    FILETIME f;
+    if (!SystemTimeToFileTime(&now, &f)) return 0;
+    ULARGE_INTEGER t = {{f.dwLowDateTime, f.dwHighDateTime}};
+    t.QuadPart += SNOOZE_MINUTES * 600000000ull;
+    f.dwLowDateTime = t.LowPart, f.dwHighDateTime = t.HighPart;
+    if (!FileTimeToSystemTime(&f, &now)) return 0;
+    Alarm x = {0, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, {0}};
+    lstrcpynW(x.text, rung->text, TEXT);
+    for (wchar_t *c = x.text; *c; c++)
+        if (*c == L'\n' || *c == L'\r') *c = L' ';  // a line of the file
+    Alarm *a = malloc(LIMIT * sizeof *a);
+    if (!a) return 0;
+    AcquireSRWLockExclusive(&lock);
+    int n = load(a), ok = n < LIMIT;
+    if (ok) a[n] = x, save(a, n + 1);
+    ReleaseSRWLockExclusive(&lock);
+    free(a);
+    return ok;
+}
+
+static LRESULT CALLBACK ring_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    const Alarm *a = (const Alarm *)GetWindowLongPtrW(h, GWLP_USERDATA);
+    LRESULT out;
+    if (!a) return DefWindowProcW(h, msg, w, l);
+    if (themed(h, msg, w, l, &out)) return out;
+    switch (msg) {
+    case WM_ERASEBKGND:
+    case WM_PRINTCLIENT: {
+        HDC dc = (HDC)w;
+        RECT r;
+        GetClientRect(h, &r);
+        fill_rect(dc, r, INK_BACK);
+        RECT head = {0, 0, r.right, scaled(48)};
+        fill_rect(dc, head, INK_DEEP);
+        static const int drip[][3] = {{7, 6, 10}, {18, 4, 5}, {39, 7, 15}, {62, 4, 6}, {81, 6, 12}, {93, 4, 8}};
+        HGDIOBJ brush = SelectObject(dc, GetStockObject(DC_BRUSH)), pen = SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCBrushColor(dc, tint(INK_DEEP));
+        SetDCPenColor(dc, tint(INK_DEEP));
+        for (int i = 0; i < 6; i++) {
+            int x = r.right * drip[i][0] / 100, wide_by = scaled(drip[i][1]);
+            RoundRect(dc, x, head.bottom - wide_by, x + wide_by, head.bottom + scaled(drip[i][2]), wide_by, wide_by);
+        }
+        drop(dc, scaled(26), scaled(28), scaled(8), tint(INK_ACCENT));
+        SelectObject(dc, pen);
+        SelectObject(dc, brush);
+        wchar_t title[32];
+        wsprintfW(title, L"Alarm %02d:%02d", a->hour, a->minute);
+        HFONT big = CreateFontW(-scaled(22), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
+        HFONT serif = CreateFontW(-scaled(16), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
+        HGDIOBJ old = SelectObject(dc, big);
+        write_in(dc, title, head, tint(INK_TEXT), DT_CENTER);
+        SelectObject(dc, serif);
+        RECT said = {scaled(16), scaled(70), r.right - scaled(16), scaled(134)};
+        SetTextColor(dc, tint(INK_TEXT));
+        DrawTextW(dc, a->text[0] ? a->text : L"Alarm", -1, &said, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS | DT_EDITCONTROL);
+        SelectObject(dc, old);
+        DeleteObject(big);
+        DeleteObject(serif);
+        return 1;
+    }
+    case WM_COMMAND:
+        if (LOWORD(w) == SNOOZE_ID && !snooze(a)) complain(h, L"There is no room for another alarm.");
+        else if (LOWORD(w) == SNOOZE_ID || LOWORD(w) == IDOK || LOWORD(w) == IDCANCEL) DestroyWindow(h);
+        return 0;
+    }
+    return DefWindowProcW(h, msg, w, l);
+}
+
+// Each ringing alarm has its window, in the middle of the screen, on its own
+// thread until answered.
+static DWORD WINAPI ring(void *p) {
+    Alarm *a = p;
+    wchar_t title[32];
+    wsprintfW(title, L"Alarm %02d:%02d", a->hour, a->minute);
+    HWND h = open_window(L"bc_ring", title, ring_proc, scaled(320), scaled(184));
+    if (h) {
+        HFONT f = font();
+        blood_frame(h);
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)a);
+        push(h, L"Snooze 10 min", SNOOZE_ID, 30, 146, 124, f);
+        push(h, L"Dismiss", IDOK, 166, 146, 124, f);
+        RECT r, work;
+        GetWindowRect(h, &r);
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        SetWindowPos(h, NULL, (work.left + work.right - (r.right - r.left)) / 2, (work.top + work.bottom - (r.bottom - r.top)) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        SetFocus(GetDlgItem(h, IDOK));
+        MessageBeep(MB_ICONINFORMATION);
+        serve(h);
+        DeleteObject(f);
+    }
+    HeapFree(GetProcessHeap(), 0, a);
+    return 0;
+}
+
 // ---- importing ----
 
 static volatile LONG importing;
@@ -1460,6 +1557,7 @@ int agenda_choose(uint32_t choice) {
         view = shown && view == want ? MONTH : want;
         shown = 1;
         remember(L"shown", 1);
+        remember(L"view", view);
         if (calendar_window) PostMessageW(calendar_window, WM_APP, 1, 0);
         else restore_calendar();
     } else if (choice == ATTACH) {

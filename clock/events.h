@@ -12,6 +12,7 @@ typedef struct {
     int year, month, day;  // year 0: no usable start
     int all_day, hour, minute;
     int repeat, interval, count;  // count 0: no limit
+    int weekdays, week_start;     // weekly: bit 0 Sunday (0: the start's day); first day of the week
     int64_t until;                // local minutes, 0: none
     int reminder;                 // minutes before the start, or NO_REMINDER
     int unsupported;              // has a repeat rule that is not followed
