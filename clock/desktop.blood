@@ -67,9 +67,11 @@ pub fn main() {
 
 fn run() needs { bpx.Window, bpx.System, Menu } {
     let programs = bpx.env("ProgramFiles") ?? "C:/Program Files"
-    let presets = bpx.arg(1u32) ?? "$programs/ClocX/Presets"
     let home = bpx.env("APPDATA") ?? "."
     let dir = "$home/bpx"
+    // `styles.txt` names another styles folder; the command line beats both.
+    let named = bpx.read_text("$dir/styles.txt")
+    let presets = bpx.arg(1u32) ?? (if named.trim().len() > 0u64 { named.trim() } else { "$programs/ClocX/Presets" })
     let dir_name = std.bytes.of_str(dir)
     bpx.System.make_dir(dir_name.view_of())
     let log = std.bytes.of_str("$dir/bpx.log")

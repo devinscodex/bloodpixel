@@ -83,7 +83,7 @@ Build Tools on Windows. Built with Blood 0.0.27. Serve `clock/web/` over HTTP fo
 the web clock.
 
 Clock: run `bloodclock.exe [styles folder]`, drag to move, right-click for the
-menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`.
+menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `styles.txt` there names another styles folder.
 
 ## Speed
 
