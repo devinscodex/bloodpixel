@@ -103,8 +103,13 @@ copy it, as the clock does.
 
 Desktop text, widgets, pointer and keyboard events, resizable windows, Linux.
 
-## Calendar and alarms (Windows)
+## The clock on Windows
 
-Right-click the clock: **Calendar** (click the month name to zoom out to years), **Alarms** to add or delete.
-Alarms are lines of `%APPDATA%\bpx\alarms.txt` (`once 2027-01-02 14:00 text`, `daily 07:30 text`) and ring
-only while the clock runs; a one-time alarm missed while it was closed rings at the next start.
+Right-click: **Faces** (favorites first), **Favorite this face**, **Calendar**, **Alarms**, **Weather location**.
+Scroll over the clock or drag its rim to resize.
+
+- Calendar: arrows or wheel step months, click the title for the year, double-click a day for an alarm on it.
+- Alarms are lines of `%APPDATA%\bpx\alarms.txt` (`once 2027-01-02 14:00 text`, `daily 07:30 text`); they ring
+  only while the clock runs, and a one-time alarm missed while it was closed rings at the next start.
+- Weather is off until switched on. It asks https://wttr.in through Windows' `curl.exe` every 30 minutes, for
+  the place in `weather.txt` or, when empty, the one your internet address suggests.

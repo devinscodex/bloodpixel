@@ -20,11 +20,64 @@ static uint8_t *bits;
 static SIZE size;
 static uint32_t event;
 
-enum { CLOSE = 1, MOVED = 2, MENU = 3 };
+enum { CLOSE = 1, MOVED = 2, MENU = 3, RESIZE = 4, REDRAW = 5 };
+static uint32_t wanted;          // the width asked for by the wheel or an edge drag
+static int resizable, sizing;
+static POINT centre;             // of the face while an edge is dragged
+
+static uint32_t root(uint32_t v) {
+    uint32_t r = 0;
+    for (uint32_t bit = 1u << 15; bit; bit >>= 1)
+        if ((uint64_t)(r + bit) * (r + bit) <= v) r += bit;
+    return r;
+}
+
+// The resize edge under a point of the rim of the round face, or the caption.
+static LRESULT hit(HWND h, int x, int y) {
+    RECT r;
+    GetWindowRect(h, &r);
+    int d = r.right - r.left, dx = x - (r.left + d / 2), dy = y - (r.top + d / 2);
+    if (!resizable || (int64_t)(dx * dx + dy * dy) * 400 < (int64_t)d * d * 72) return HTCAPTION;  // inner 85%
+    int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    if (ax > 2 * ay) return dx < 0 ? HTLEFT : HTRIGHT;
+    if (ay > 2 * ax) return dy < 0 ? HTTOP : HTBOTTOM;
+    return dy < 0 ? (dx < 0 ? HTTOPLEFT : HTTOPRIGHT) : (dx < 0 ? HTBOTTOMLEFT : HTBOTTOMRIGHT);
+}
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
-    case WM_NCHITTEST: return HTCAPTION;  // drag from anywhere
+    case WM_NCHITTEST: return hit(h, (short)LOWORD(l), (short)HIWORD(l));  // drag from anywhere inside
+    case WM_NCLBUTTONDOWN:
+        if (w >= HTLEFT && w <= HTBOTTOMRIGHT) {
+            RECT r;
+            GetWindowRect(h, &r);
+            centre.x = (r.left + r.right) / 2, centre.y = r.top + (r.right - r.left) / 2;
+            sizing = 1;
+            SetCapture(h);
+            return 0;
+        }
+        break;
+    case WM_MOUSEMOVE:
+        if (sizing) {
+            POINT p;
+            GetCursorPos(&p);
+            int dx = p.x - centre.x, dy = p.y - centre.y;
+            wanted = 2 * root((uint32_t)(dx * dx + dy * dy));
+            event = RESIZE;
+        }
+        break;
+    case WM_LBUTTONUP:
+        if (sizing) sizing = 0, ReleaseCapture();
+        break;
+    case WM_CAPTURECHANGED: sizing = 0; break;
+    case WM_APP: event = REDRAW; return 0;  // posted by the application's threads
+    case WM_MOUSEWHEEL:
+        if (resizable) {
+            int to = size.cx + (short)HIWORD(w) * 12 / WHEEL_DELTA;
+            wanted = to > 0 ? (uint32_t)to : 1;
+            event = RESIZE;
+        }
+        return 0;
     // Windows' own caption handling can swallow the button release.
     case WM_NCRBUTTONDOWN: return 0;
     case WM_NCRBUTTONUP: event = MENU; return 0;
@@ -50,6 +103,8 @@ uint32_t bpx_open(uint32_t w, uint32_t h, int32_t x, int32_t y) {
         window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"bpx", L"bpx",
                                  WS_POPUP, x, y, (int)w, (int)h, NULL, NULL, c.hInstance, NULL);
         memory = CreateCompatibleDC(NULL);
+    } else {
+        SetWindowPos(window, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     BITMAPINFO info = {0};
     info.bmiHeader.biSize = sizeof info.bmiHeader;
@@ -169,6 +224,10 @@ uint32_t bpx_arg(uint32_t index, uint8_t *out, size_t cap) {
         if (i == index) return utf8_out(word, len, out, cap);
     }
 }
+
+// Let the wheel and the rim ask for a new width.
+void bpx_resizable(uint32_t on) { resizable = (int)on; }
+uint32_t bpx_wanted(void) { return wanted; }
 
 uint64_t bpx_handle(void) { return (uint64_t)(uintptr_t)window; }
 

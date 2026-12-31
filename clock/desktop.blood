@@ -4,11 +4,15 @@ extern service Menu {
     /// Where the menu finds styles and the favorites list.
     fn paths(presets: [u8], favorites: [u8]) = "clock_paths"
     /// Shows the menu; 0 when dismissed.
-    fn menu(window: u64, zoom: u32, flags: u32, style: [u8]) -> u32 = "clock_menu"
+    fn menu(window: u64, flags: u32, style: [u8]) -> u32 = "clock_menu"
     /// The style picked in the menu; returns its length.
     fn chosen(mut name: [u8]) -> u32 = "clock_chosen"
-    /// Today's date, centred in the rows from `top`.
-    fn date(mut pixels: [u8], w: u32, top: u32) = "clock_date"
+    /// Some face in the folder, for when the saved one is gone.
+    fn first(mut name: [u8]) -> u32 = "clock_first"
+    /// The lines under the face from row `top`: 1 the date, 2 the weather.
+    fn strip(mut pixels: [u8], w: u32, top: u32, lines: u32) = "clock_strip"
+    /// Fetch the weather while it is shown; `window` is redrawn when it arrives.
+    fn weather(on: u32, window: u64) = "clock_weather"
     fn fail() = "clock_fail"
 }
 
@@ -17,29 +21,40 @@ const TOGGLE_SECONDS: u32 = 3u32
 const TOGGLE_DATE: u32 = 4u32
 const STYLE: u32 = 5u32
 const TOGGLE_TOP: u32 = 6u32
-/// Plus the zoom percentage.
-const ZOOM: u32 = 1000u32
 const MOVED: u32 = 2u32
+const SIZED: u32 = 7u32
+const TOGGLE_WEATHER: u32 = 8u32
+const REDRAWN: u32 = 9u32
 const BAR: u64 = 24u64
 
 struct Settings {
     style: str
-    zoom: u32
+    /// Width of the face on screen, in pixels.
+    size: u64
     seconds: bool
     date: bool
+    weather: bool
     top: bool
     x: i32
     y: i32
 }
 
+fn face_size(px: u64) -> u64 { std.num.max(std.num.min(px, 800u64), 80u64) }
+
+/// The name the menu code hands back.
+fn told(mut name: Vec<u8>, n: u32) -> Option<str> {
+    name.truncate(n.to_u64())
+    (try std.bytes.Bytes.from_vec(name.clone()).to_str()).ok()
+}
+
 fn load_settings(path: str) -> Settings needs { bpx.System } {
     let text = bpx.read_text(path)
-    let zoom = ini_number(text, "zoom") ?? 140u64
     Settings {
         style: ini_value(text, "style") ?? "arne167"
-        zoom: std.num.max(std.num.min(zoom, 400u64), 25u64).to_u32()
+        size: face_size(ini_number(text, "size") ?? 200u64)
         seconds: (ini_number(text, "seconds") ?? 1u64) != 0u64
         date: (ini_number(text, "date") ?? 0u64) != 0u64
+        weather: (ini_number(text, "weather") ?? 0u64) != 0u64
         top: (ini_number(text, "top") ?? 1u64) != 0u64
         // Stored offset by 32768: monitors left of the first have negative x.
         x: (ini_number(text, "x") ?? 32848u64).to_i32() - 32768i32
@@ -48,13 +63,13 @@ fn load_settings(path: str) -> Settings needs { bpx.System } {
 }
 
 fn save_settings(dir: str, s: Settings) needs { bpx.System } {
-    let text = "style=${s.style}\nzoom=${s.zoom}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\ntop=${if s.top { 1u32 } else { 0u32 }}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
+    let text = "style=${s.style}\nsize=${s.size}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\nweather=${if s.weather { 1u32 } else { 0u32 }}\ntop=${if s.top { 1u32 } else { 0u32 }}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
     let bytes = std.bytes.of_str(text)
     let path = std.bytes.of_str("$dir/clock.ini")
     bpx.System.file_write(path.view_of(), bytes.view_of())
 }
 
-/// The clock: `bloodclock [presets-folder]`. Drag to move, right-click for the menu.
+/// The clock: `bloodclock [presets-folder]`. Drag to move, drag the rim or scroll to resize, right-click for the menu.
 pub fn main() {
     provide { bpx.Window } {
         provide { bpx.System } {
@@ -86,29 +101,46 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
     // One pass per style, zoom or date change.
     while true {
         let .Some(style) = load_style(presets, s.style) else {
-            if s.style == good {
-                Menu.fail()
-                return
+            if s.style != good {
+                s.style = good.clone()
+                continue
             }
-            s.style = good.clone()
-            continue
+            let name: Vec<u8> = std.Vec.filled(1024u64, 0u8)
+            let n = Menu.first(mut name)
+            if told(mut name, n) is .Some(found) && found != "" && found != good {
+                good = found.clone()
+                s.style = move found
+                continue
+            }
+            Menu.fail()
+            return
         }
         good = s.style.clone()
-        let large = style.dial.w.to_f32().max(style.dial.h.to_f32())
-        let k = s.zoom.to_f32() / 100.0
-        let side = std.num.max(std.num.min((large * k + 0.5).to_u64(), 2048u64), 32u64)
-        k = side.to_f32() / large
-        let height = side + if s.date { BAR } else { 0u64 }
+        let side = s.size
+        let (mut_x, mut_y, span) = shown(style.dial)
+        let k = side.to_f32() / span
+        let seen_x = mut_x
+        let seen_y = mut_y
+        while k < 0.5 {
+            halve_style(mut style)
+            k = k * 2.0
+            seen_x = seen_x / 2.0
+            seen_y = seen_y / 2.0
+        }
+        let lines = (if s.date { 1u32 } else { 0u32 }) + (if s.weather { 2u32 } else { 0u32 })
+        let height = side + (if s.date { BAR } else { 0u64 }) + (if s.weather { BAR } else { 0u64 })
         if bpx.Window.open(side.to_u32(), height.to_u32(), s.x, s.y) == 0u32 {
             Menu.fail()
             return
         }
         opened = true
         bpx.Window.topmost(if s.top { 1u32 } else { 0u32 })
+        bpx.Window.resizable(1u32)
+        Menu.weather(if s.weather { 1u32 } else { 0u32 }, bpx.Window.handle())
         save_settings(dir, s)
         let mid = side.to_f32() / 2.0
-        let ox = mid - style.dial.w.to_f32() * k / 2.0
-        let oy = mid - style.dial.h.to_f32() * k / 2.0
+        let ox = mid - seen_x * k
+        let oy = mid - seen_y * k
         let cx = ox + style.dial.ax * k
         let cy = oy + style.dial.ay * k
 
@@ -116,7 +148,7 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
         // `face` is what is on screen.
         let size = side * height * 4u64
         let base: Vec<u8> = std.Vec.filled(size, 0u8)
-        bpx.image(mut base, side, style.dial.px.view_of(), style.dial.w, style.dial.h, mid, mid, k, 0.0)
+        bpx.image(mut base, side, style.dial.px.view_of(), style.dial.w, style.dial.h, ox + style.dial.w.to_f32() * k / 2.0, oy + style.dial.h.to_f32() * k / 2.0, k, 0.0)
         solid_disc(mut base, side)
         let still: Vec<u8> = std.Vec.filled(size, 0u8)
         let face: Vec<u8> = std.Vec.filled(size, 0u8)
@@ -135,7 +167,7 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
                 std.Vec.copy_from_slice(mut still, 0u64, base.view_of(), 0u64, size)
                 let _ = draw_hand(mut still, side, style.hour, cx, cy, k, h)
                 let _ = draw_hand(mut still, side, style.minute, cx, cy, k, m)
-                if s.date { Menu.date(mut still, side.to_u32(), side.to_u32()) }
+                if lines != 0u32 { Menu.strip(mut still, side.to_u32(), side.to_u32(), lines) }
                 std.Vec.copy_from_slice(mut face, 0u64, still.view_of(), 0u64, size)
             } else {
                 restore(mut face, still.view_of(), side, second_area)
@@ -146,28 +178,39 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
             second_area = drawn
             if dirty.x1 > dirty.x0 { bpx.Window.present(face.view_of(), dirty.x0.to_u32(), dirty.y0.to_u32(), dirty.x1.to_u32(), dirty.y1.to_u32()) }
             let period = if s.seconds { 1000u32 } else { 60000u32 }
-            let flags = (if s.seconds { 1u32 } else { 0u32 }) + (if s.date { 2u32 } else { 0u32 }) + (if s.top { 4u32 } else { 0u32 })
+            let flags = (if s.seconds { 1u32 } else { 0u32 }) + (if s.date { 2u32 } else { 0u32 }) + (if s.top { 4u32 } else { 0u32 }) + (if s.weather { 8u32 } else { 0u32 })
             event = bpx.Window.wait(period - ms % period)
             if event == bpx.MENU {
                 let name = std.bytes.of_str(s.style)
-                event = Menu.menu(bpx.Window.handle(), s.zoom, flags, name.view_of())
+                event = Menu.menu(bpx.Window.handle(), flags, name.view_of())
             } else if event == bpx.CLOSE {
                 event = QUIT
             } else if event == bpx.MOVED {
                 event = MOVED
+            } else if event == bpx.RESIZE {
+                event = SIZED
+            } else if event == bpx.REDRAW {
+                event = REDRAWN
             }
         }
         if event == QUIT { break }
         bpx.Window.position(mut s.x, mut s.y)
         if event == TOGGLE_SECONDS { s.seconds = !s.seconds }
         if event == TOGGLE_DATE { s.date = !s.date }
+        if event == TOGGLE_WEATHER { s.weather = !s.weather }
         if event == TOGGLE_TOP { s.top = !s.top }
-        if event >= ZOOM { s.zoom = event - ZOOM }
+        if event == SIZED {
+            // Grow and shrink about the middle.
+            let to = face_size(bpx.Window.wanted().to_u64())
+            let grow = (to.to_i32() - s.size.to_i32()) / 2i32
+            s.x = s.x - grow
+            s.y = s.y - grow
+            s.size = to
+        }
         if event == STYLE {
             let name: Vec<u8> = std.Vec.filled(1024u64, 0u8)
             let n = Menu.chosen(mut name)
-            name.truncate(n.to_u64())
-            if (try std.bytes.Bytes.from_vec(move name).to_str()).ok() is .Some(picked) { s.style = move picked }
+            if told(mut name, n) is .Some(picked) { s.style = move picked }
         }
     }
     if opened { save_settings(dir, s) }
