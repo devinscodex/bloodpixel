@@ -1,5 +1,5 @@
-// Calendar and alarms. The calendar is drawn here, in the clock's colours. Alarms are lines of alarms.txt
-// beside the settings:
+// Calendar and alarms. The calendar is drawn here, in the clock's colours. Its events are calendar.ics
+// beside the settings (events.c). Alarms are lines of alarms.txt there:
 //   once 2027-01-02 14:00 Message
 //   daily 07:30 Message
 // A thread timer checks them; the clock's message loop runs it. Each window has
@@ -11,15 +11,21 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
 #include <commctrl.h>
+#include <commdlg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <wchar.h>
+#include "events.h"
 #include "palette.h"
 
-enum { CALENDAR = 40, NEW_ALARM = 41, ATTACH = 42, WHOLE_YEAR = 43, PLACE = 44, DELETE_ALARM = 50000, LIMIT = 64, TEXT = 128 };
+enum { CALENDAR = 40, NEW_ALARM = 41, ATTACH = 42, WHOLE_YEAR = 43, PLACE = 44, PLANNER = 45, IMPORT = 46, DELETE_ALARM = 50000, LIMIT = 64, TEXT = 128 };
 void weather_tick(void);
 void weather_refresh(void);
 void weather_place(wchar_t *out, int n);
+void blood_frame(HWND h);
+void theme_begin(HWND owner, HMENU menu);
+void theme_end(HWND owner);
 enum { DATE_ID = 100, TIME_ID, DAILY_ID, MESSAGE_ID };
 
 typedef struct {
@@ -27,12 +33,15 @@ typedef struct {
     wchar_t text[TEXT];
 } Alarm;
 
-static wchar_t path[MAX_PATH], layout[MAX_PATH], place_file[MAX_PATH];
+static wchar_t path[MAX_PATH], layout[MAX_PATH], place_file[MAX_PATH], store[MAX_PATH];
 static volatile LONG open_place;
 static volatile LONG shown, attached;
 static HWND anchor;  // the clock's window
 static SRWLOCK lock = SRWLOCK_INIT;
 static int64_t checked;  // local time of the last check, in minutes
+static int64_t checked_events;  // the same as cal_minutes
+// Reminders of single events up to this time have rung; calendar.ini keeps it.
+static int64_t reminded;
 
 static int64_t minutes(const SYSTEMTIME *t) {
     FILETIME f;
@@ -102,6 +111,99 @@ static void start(LPTHREAD_START_ROUTINE run, void *arg) {
 }
 
 static void restore_calendar(void);
+static void remember(const wchar_t *key, int value);
+
+// ---- the calendar's events ----
+
+// The store as last read; `lock` guards it.
+static Cal *cal;
+static FILETIME cal_time;
+static DWORD cal_size;
+
+static int64_t local_now(const SYSTEMTIME *t) {
+    return cal_minutes(t->wYear, t->wMonth, t->wDay, t->wHour, t->wMinute);
+}
+
+// A whole file, NULL when it cannot be read.
+static char *read_all(const wchar_t *name, DWORD *n) {
+    HANDLE f = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    DWORD size = GetFileSize(f, NULL), got = 0;
+    char *text = size <= 64u << 20 ? malloc((size_t)size + 1) : NULL;
+    if (text && (!ReadFile(f, text, size, &got, NULL) || got != size)) free(text), text = NULL;
+    CloseHandle(f);
+    *n = size;
+    return text;
+}
+
+// Read the store again if it changed; 0 when it is there but cannot be read, so
+// that nothing gets written over it.
+static int refresh(void) {
+    WIN32_FILE_ATTRIBUTE_DATA d = {0};
+    if (!GetFileAttributesExW(store, GetFileExInfoStandard, &d)) {
+        DWORD error = GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return 0;
+    }
+    if (cal && !CompareFileTime(&d.ftLastWriteTime, &cal_time) && d.nFileSizeLow == cal_size) return 1;
+    DWORD n = 0;
+    char *text = d.dwFileAttributes ? read_all(store, &n) : NULL;
+    if (d.dwFileAttributes && !text) return 0;
+    Cal *next = cal_parse(text ? text : "", n);
+    free(text);
+    if (!next) return 0;
+    cal_free(cal);
+    cal = next, cal_time = d.ftLastWriteTime, cal_size = d.nFileSizeLow;
+    return 1;
+}
+
+// Replace the store in one step.
+static int commit_store(void) {
+    wchar_t next[MAX_PATH + 4];
+    wsprintfW(next, L"%s.new", store);
+    size_t n;
+    char *text = cal_write(cal, &n);
+    int ok = 0;
+    HANDLE f = text ? CreateFileW(next, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE;
+    if (f != INVALID_HANDLE_VALUE) {
+        DWORD put;
+        ok = WriteFile(f, text, (DWORD)n, &put, NULL) && put == n && FlushFileBuffers(f);
+        CloseHandle(f);
+        ok = ok && MoveFileExW(next, store, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+        if (!ok) DeleteFileW(next);
+    }
+    free(text);
+    // Read back next time: what is in memory may differ from the file.
+    cal_free(cal);
+    cal = NULL;
+    return ok;
+}
+
+// Ring event i, starting at `start`, the way an alarm does.
+static void ring_event(int i, int64_t start_at, const SYSTEMTIME *now) {
+    Alarm *a = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *a);
+    if (!a) return;
+    cal_date(start_at, &a->year, &a->month, &a->day);
+    int in_day = (int)(start_at - cal_minutes(a->year, a->month, a->day, 0, 0));
+    a->hour = in_day / 60, a->minute = in_day % 60;
+    wchar_t title[TEXT];
+    if (!MultiByteToWideChar(CP_UTF8, 0, cal_event(cal, i)->summary, -1, title, TEXT)) title[TEXT - 1] = 0;
+    if (a->year == now->wYear && a->month == now->wMonth && a->day == now->wDay) lstrcpynW(a->text, title, TEXT);
+    else swprintf(a->text, TEXT, L"%.110ls\n%04d-%02d-%02d", title, a->year, a->month, a->day);
+    start(ring, a);
+}
+
+// Reminders due since the last check. As with alarms, a single one missed while
+// the clock was closed rings at the next start. Called with `lock` held.
+static void remind(const SYSTEMTIME *now_time) {
+    int64_t now = local_now(now_time);
+    if (!refresh()) return;
+    for (int i = 0, n = cal_count(cal); i < n; i++) {
+        int64_t at;
+        if (cal_due(cal, i, reminded, checked_events, now, &at)) ring_event(i, at, now_time);
+    }
+    checked_events = now;
+    if (now > reminded) remember(L"reminded", (int)(reminded = now));
+}
 
 // Ring what fell due since the last check, including while the PC slept. A
 // one-time alarm missed while the clock was closed rings at the next start.
@@ -131,6 +233,7 @@ static void CALLBACK check(HWND h, UINT m, UINT_PTR id, DWORD ms) {
         if (a[i].daily || !fire) a[kept++] = a[i];
     }
     if (kept != n) save(a, kept);
+    remind(&now_time);
     ReleaseSRWLockExclusive(&lock);
     checked = now;
     looked = 1;
@@ -146,12 +249,18 @@ void agenda_init(const wchar_t *beside) {
         lstrcpyW(slash + 1, L"alarms.txt");
         lstrcpyW(layout + (slash - path) + 1, L"calendar.ini");
         lstrcpyW(place_file + (slash - path) + 1, L"weather.txt");
+        lstrcpynW(store, path, (int)(slash - path) + 2);
+        lstrcatW(store, L"calendar.ics");
     }
     shown = (LONG)GetPrivateProfileIntW(L"calendar", L"shown", 0, layout);
     attached = (LONG)GetPrivateProfileIntW(L"calendar", L"attached", 1, layout);
     SYSTEMTIME t;
     GetLocalTime(&t);
     checked = minutes(&t);
+    checked_events = local_now(&t);
+    reminded = (int)GetPrivateProfileIntW(L"calendar", L"reminded", (int)checked_events, layout);
+    // The PC's clock was set back by more than a day.
+    if (reminded > checked_events + 1440) reminded = checked_events;
     SetTimer(NULL, 0, 1000, check);
 }
 
@@ -267,14 +376,16 @@ static void remember(const wchar_t *key, int value) {
 
 // The month on show, and where the calendar's parts are.
 static int year, month;
-static volatile LONG whole_year;  // twelve months instead of one
+enum { MONTH, YEAR, PLAN };  // one month, twelve small ones, or a row each
+static volatile LONG view;
 
-enum { HEAD = 40, DAYS = 22, ROWS = 6, MINI_W = 156, MINI_H = 138, EDGE = 12, YEAR_W = EDGE * 2 + MINI_W * 4, YEAR_H = HEAD + 14 + MINI_H * 3 };
+enum { HEAD = 40, DAYS = 22, ROWS = 6, MINI_W = 156, MINI_H = 138, EDGE = 12, YEAR_W = EDGE * 2 + MINI_W * 4, YEAR_H = HEAD + 14 + MINI_H * 3,
+       LABEL = 40, COLUMN = 19, COLUMNS = 37, LINE = 25, PLAN_W = EDGE * 2 + LABEL + COLUMN * COLUMNS, PLAN_H = HEAD + 14 + DAYS + LINE * 12 + 10 };
 
 static void size_of(HWND h, int width, int *w, int *tall) {
     (void)h;
-    if (whole_year) {
-        *w = scaled(YEAR_W), *tall = scaled(YEAR_H);
+    if (view) {
+        *w = scaled(view == YEAR ? YEAR_W : PLAN_W), *tall = scaled(view == YEAR ? YEAR_H : PLAN_H);
         return;
     }
     if (width < scaled(252)) width = scaled(252);
@@ -299,6 +410,7 @@ static void dock(HWND h) {
     GetMonitorInfoW(MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST), &screen);
     int x = c.left + (c.right - c.left - w) / 2, y = c.bottom + scaled(4);
     if (y + tall > screen.rcWork.bottom) y = c.top - tall - scaled(4);
+    if (y < screen.rcWork.top) y = screen.rcWork.top;
     if (x + w > screen.rcWork.right) x = screen.rcWork.right - w;
     if (x < screen.rcWork.left) x = screen.rcWork.left;
     RECT was;
@@ -308,7 +420,7 @@ static void dock(HWND h) {
 }
 
 static void turn_month(HWND h, int by) {
-    if (whole_year) by *= by == 12 || by == -12 ? 10 : 12;  // years, or decades
+    if (view) by *= by == 12 || by == -12 ? 10 : 12;  // years, or decades
     int m = year * 12 + month - 1 + by;
     year = m / 12;
     month = m % 12 + 1;
@@ -328,11 +440,6 @@ static int weekday(int y, int m, int d) {  // 0 is Sunday
     return (y + y / 4 - y / 100 + y / 400 + shift[m - 1] + d) % 7;
 }
 
-static int days_in(int y, int m) {
-    static const int n[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    return n[m - 1] + (m == 2 && (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)));
-}
-
 static void put(HDC dc, const wchar_t *s, int x, int y, int w, int tall, COLORREF color) {
     RECT r = {x, y, x + w, y + tall};
     SetTextColor(dc, color);
@@ -345,7 +452,25 @@ static int arrow_x(int i, int width) {
     return at[i];
 }
 
+// A small blood drop whose bulb is centred on (x, y): the mark of a day with events.
+static void drop(HDC dc, int x, int y, int r, COLORREF color) {
+    SetDCBrushColor(dc, color);
+    SetDCPenColor(dc, color);
+    POINT tip[3] = {{x, y - r * 2}, {x + r, y}, {x - r, y}};
+    Polygon(dc, tip, 3);
+    Ellipse(dc, x - r, y - r, x + r + 1, y + r + 1);
+}
+
+// Bit d set for each day of the month with events.
+static uint32_t marks(int y, int m) {
+    AcquireSRWLockExclusive(&lock);
+    uint32_t bits = refresh() ? cal_marks(cal, y, m) : 0;
+    ReleaseSRWLockExclusive(&lock);
+    return bits;
+}
+
 static void paint_year(HDC dc, HFONT serif, HFONT tiny, const SYSTEMTIME *now);
+static void paint_plan(HDC dc, HFONT serif, HFONT tiny, const SYSTEMTIME *now);
 
 static void paint_calendar(HWND h, HDC screen) {
     RECT client;
@@ -375,7 +500,7 @@ static void paint_calendar(HWND h, HDC screen) {
     HFONT first = SelectObject(dc, serif);
     wchar_t text[64];
     SYSTEMTIME shown_month = {(WORD)year, (WORD)month, 0, 1};
-    if (whole_year) wsprintfW(text, L"%d", year);
+    if (view) wsprintfW(text, L"%d", year);
     else GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &shown_month, L"MMMM yyyy", text, 64, NULL);
     COLORREF bone = tint(INK_TEXT);
     put(dc, text, 0, 0, width, scaled(HEAD), bone);
@@ -383,9 +508,9 @@ static void paint_calendar(HWND h, HDC screen) {
     for (int i = 0; i < 4; i++) put(dc, arrows[i], arrow_x(i, width), 0, scaled(26), scaled(HEAD) - scaled(3), bone);
     SYSTEMTIME now;
     GetLocalTime(&now);
-    if (whole_year) {
+    if (view) {
         HFONT tiny = CreateFontW(-scaled(11), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
-        paint_year(dc, plain, tiny, &now);
+        (view == YEAR ? paint_year : paint_plan)(dc, plain, tiny, &now);
         SelectObject(dc, plain);
         DeleteObject(tiny);
         goto done;
@@ -395,8 +520,11 @@ static void paint_calendar(HWND h, HDC screen) {
     int top = scaled(HEAD + 8);
     for (int i = 0; i < 7; i++) put(dc, day[i], left + i * cell, top, cell, scaled(DAYS), tint(INK_ACCENT));
     top += scaled(DAYS);
-    int start = weekday(year, month, 1), length = days_in(year, month);
-    int before = days_in(month == 1 ? year - 1 : year, month == 1 ? 12 : month - 1);
+    int start = weekday(year, month, 1), length = cal_days_in(year, month);
+    int before = cal_days_in(month == 1 ? year - 1 : year, month == 1 ? 12 : month - 1);
+    uint32_t mine_marks = marks(year, month);
+    uint32_t before_marks = marks(month == 1 ? year - 1 : year, month == 1 ? 12 : month - 1);
+    uint32_t after_marks = marks(month == 12 ? year + 1 : year, month == 12 ? 1 : month + 1);
     for (int i = 0; i < ROWS * 7; i++) {
         int d = i - start + 1, mine = d >= 1 && d <= length;
         int x = left + i % 7 * cell, y = top + i / 7 * cell;
@@ -411,6 +539,9 @@ static void paint_calendar(HWND h, HDC screen) {
         }
         wsprintfW(text, L"%d", d < 1 ? before + d : d > length ? d - length : d);
         put(dc, text, x, y + (is_today ? cell / 14 : 0), cell, cell, is_today ? RGB(255, 255, 255) : mine ? tint(INK_TEXT) : tint(INK_FAINT));
+        uint32_t bits = d < 1 ? before_marks : d > length ? after_marks : mine_marks;
+        int shown_day = d < 1 ? before + d : d > length ? d - length : d;
+        if (bits >> shown_day & 1) drop(dc, x + cell / 2, y + cell - scaled(3), scaled(2), is_today ? tint(INK_TEXT) : mine ? tint(INK_ACCENT) : tint(INK_DEEP));
     }
 done:
     if (!attached) put(dc, L"\x00D7", width - scaled(26), client.bottom - scaled(22), scaled(20), scaled(18), tint(INK_MUTED));
@@ -435,6 +566,15 @@ static RECT mini(int m) {
     return r;
 }
 
+// Where day `d` of mini month `m` sits.
+static RECT mini_day(int m, int d) {
+    RECT r = mini(m);
+    int cell = scaled(20), tall = scaled(18), i = weekday(year, m + 1, 1) + d - 1;
+    int x = r.left + (r.right - r.left - cell * 7) / 2 + i % 7 * cell, y = r.top + scaled(24) + i / 7 * tall;
+    RECT out = {x, y, x + cell, y + tall};
+    return out;
+}
+
 static void paint_year(HDC dc, HFONT serif, HFONT tiny, const SYSTEMTIME *now) {
     for (int m = 0; m < 12; m++) {
         RECT r = mini(m);
@@ -445,10 +585,11 @@ static void paint_year(HDC dc, HFONT serif, HFONT tiny, const SYSTEMTIME *now) {
         int this_month = m + 1 == now->wMonth && year == now->wYear;
         put(dc, text, r.left, r.top, r.right - r.left, scaled(22), this_month ? tint(INK_TEXT) : tint(INK_ACCENT));
         SelectObject(dc, tiny);
-        int cell = scaled(20), tall = scaled(18), left = r.left + (r.right - r.left - cell * 7) / 2;
-        int start = weekday(year, m + 1, 1), length = days_in(year, m + 1);
+        int length = cal_days_in(year, m + 1);
+        uint32_t bits = marks(year, m + 1);
         for (int d = 1; d <= length; d++) {
-            int i = start + d - 1, x = left + i % 7 * cell, y = r.top + scaled(24) + i / 7 * tall;
+            RECT at = mini_day(m, d);
+            int i = weekday(year, m + 1, d), x = at.left, y = at.top, cell = at.right - x, tall = at.bottom - y;
             int is_today = this_month && d == now->wDay;
             if (is_today) {
                 SetDCBrushColor(dc, tint(INK_ACCENT));
@@ -456,12 +597,99 @@ static void paint_year(HDC dc, HFONT serif, HFONT tiny, const SYSTEMTIME *now) {
                 Ellipse(dc, x + 1, y, x + cell, y + tall + 1);
             }
             wsprintfW(text, L"%d", d);
-            put(dc, text, x, y, cell, tall, is_today ? RGB(255, 255, 255) : i % 7 == 0 || i % 7 == 6 ? tint(INK_MUTED) : tint(INK_TEXT));
+            put(dc, text, x, y, cell, tall, is_today ? RGB(255, 255, 255) : i == 0 || i == 6 ? tint(INK_MUTED) : tint(INK_TEXT));
+            if (bits >> d & 1) drop(dc, x + cell - scaled(3), y + scaled(5), scaled(2), is_today ? tint(INK_TEXT) : tint(INK_ACCENT));
         }
     }
 }
 
-// Switch between one month and twelve, keeping the window on screen.
+// The planner: a row for each month, days running across, each column a weekday.
+static RECT plan_day(int m, int column) {
+    RECT r;
+    r.left = scaled(EDGE + LABEL) + column * scaled(COLUMN);
+    r.top = scaled(HEAD + 14 + DAYS) + m * scaled(LINE);
+    r.right = r.left + scaled(COLUMN);
+    r.bottom = r.top + scaled(LINE);
+    return r;
+}
+
+static void paint_plan(HDC dc, HFONT serif, HFONT tiny, const SYSTEMTIME *now) {
+    static const wchar_t *const day[] = {L"Su", L"Mo", L"Tu", L"We", L"Th", L"Fr", L"Sa"};
+    int head = scaled(HEAD + 14);
+    SelectObject(dc, tiny);
+    for (int i = 0; i < COLUMNS; i++) {
+        RECT r = plan_day(0, i);
+        if (i % 7 == 0) {  // Sundays
+            SetDCBrushColor(dc, tint(INK_HOVER));
+            SetDCPenColor(dc, tint(INK_HOVER));
+            RoundRect(dc, r.left, head, r.right, plan_day(11, i).bottom, scaled(8), scaled(8));
+        }
+        put(dc, day[i % 7], r.left, head, r.right - r.left, scaled(DAYS), i % 7 ? tint(INK_MUTED) : tint(INK_TEXT));
+    }
+    for (int m = 0; m < 12; m++) {
+        RECT row = plan_day(m, 0);
+        SYSTEMTIME first = {(WORD)year, (WORD)(m + 1), 0, 1};
+        wchar_t text[64];
+        GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &first, L"MMM", text, 64, NULL);
+        SelectObject(dc, serif);
+        int this_month = m + 1 == now->wMonth && year == now->wYear;
+        put(dc, text, scaled(EDGE), row.top, scaled(LABEL), scaled(LINE), this_month ? tint(INK_TEXT) : tint(INK_ACCENT));
+        SelectObject(dc, tiny);
+        int start = weekday(year, m + 1, 1), length = cal_days_in(year, m + 1);
+        uint32_t bits = marks(year, m + 1);
+        for (int d = 1; d <= length; d++) {
+            RECT r = plan_day(m, start + d - 1);
+            int w = r.right - r.left, is_today = this_month && d == now->wDay;
+            if (is_today) {
+                SetDCBrushColor(dc, tint(INK_ACCENT));
+                SetDCPenColor(dc, tint(INK_ACCENT));
+                Ellipse(dc, r.left, r.top + scaled(1), r.right, r.top + scaled(1) + w);
+            }
+            wsprintfW(text, L"%d", d);
+            put(dc, text, r.left, r.top + scaled(1), w, w, is_today ? RGB(255, 255, 255) : tint(INK_TEXT));
+            if (bits >> d & 1) drop(dc, r.left + w / 2, r.bottom - scaled(3), scaled(2), tint(INK_ACCENT));
+        }
+    }
+}
+
+// The day under a client point as yyyymmdd, or 0; `open` gets the month (1 to
+// 12) whose name or blank space was hit, else 0.
+static int day_at(HWND h, int x, int y, int *open) {
+    POINT p = {x, y};
+    *open = 0;
+    if (view == YEAR) {
+        for (int m = 0; m < 12; m++) {
+            RECT r = mini(m);
+            if (!PtInRect(&r, p)) continue;
+            for (int d = 1, length = cal_days_in(year, m + 1); d <= length; d++) {
+                RECT at = mini_day(m, d);
+                if (PtInRect(&at, p)) return year * 10000 + (m + 1) * 100 + d;
+            }
+            *open = m + 1;
+        }
+    } else if (view == PLAN) {
+        for (int m = 0; m < 12; m++) {
+            RECT r = plan_day(m, 0);
+            if (y < r.top || y >= r.bottom) continue;
+            if (x < r.left) *open = m + 1;
+            else {
+                int d = (x - r.left) / scaled(COLUMN) - weekday(year, m + 1, 1) + 1;
+                if (d >= 1 && d <= cal_days_in(year, m + 1)) return year * 10000 + (m + 1) * 100 + d;
+            }
+        }
+    } else {
+        RECT client;
+        GetClientRect(h, &client);
+        int cell = client.right / 9, left = (client.right - cell * 7) / 2, top = scaled(HEAD + 8) + scaled(DAYS);
+        if (x < left || x >= left + cell * 7 || y < top || y >= top + cell * ROWS) return 0;
+        int i = (y - top) / cell * 7 + (x - left) / cell, yy, mm, dd;
+        cal_date(cal_minutes(year, month, 1, 0, 0) + (int64_t)(i - weekday(year, month, 1)) * 1440, &yy, &mm, &dd);
+        return yy * 10000 + mm * 100 + dd;
+    }
+    return 0;
+}
+
+// Switch views, keeping the window on screen.
 static void reshape(HWND h) {
     if (attached) dock(h);
     else {
@@ -486,6 +714,458 @@ static int arrow_at(HWND h, int x, int y) {
     for (int i = 0; i < 4; i++)
         if (y < scaled(HEAD) && x >= arrow_x(i, client.right) && x < arrow_x(i, client.right) + scaled(26)) return i;
     return -1;
+}
+
+// ---- the day window and the event editor ----
+
+enum { LIST_ID = 200, ADD_ID, DELETE_ID, TITLE_ID, WHEN_ID, CLOCK_ID, ALL_DAY_ID, REPEAT_ID, REMIND_ID, SHOWN = 200 };
+
+typedef struct {
+    int date;  // yyyymmdd
+    int n;
+    char *keys[SHOWN];
+    wchar_t text[SHOWN][TEXT];
+} Day;
+
+typedef struct {
+    Event e, was;
+    char *key;  // NULL for a new event
+    wchar_t title[TEXT];  // as first shown
+} Edit;
+
+static volatile LONG day_wanted, day_running;
+static HWND volatile day_window;
+
+static void changed(void) {
+    HWND h = calendar_window;
+    if (h) InvalidateRect(h, NULL, FALSE);
+}
+
+static void complain(HWND h, const wchar_t *what) {
+    MessageBoxW(h, what, L"Calendar", MB_OK | MB_ICONWARNING);
+}
+
+// A title as one line.
+static void title_of(wchar_t *out, const Event *e) {
+    if (!MultiByteToWideChar(CP_UTF8, 0, e->summary, -1, out, TEXT)) out[TEXT - 1] = 0;
+    for (; *out; out++)
+        if (*out == L'\n' || *out == L'\r') *out = L' ';
+}
+
+typedef struct { int i, at; } Entry;
+
+static int by_time(const void *a, const void *b) { return ((const Entry *)a)->at - ((const Entry *)b)->at; }
+
+// List the events of the window's day.
+static void fill(HWND h, Day *day) {
+    HWND list = GetDlgItem(h, LIST_ID);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    while (day->n) free(day->keys[--day->n]);
+    int y = day->date / 10000, m = day->date / 100 % 100, d = day->date % 100, n = 0;
+    static Entry found[SHOWN];  // one day window at a time
+    AcquireSRWLockExclusive(&lock);
+    if (refresh()) {
+        for (int i = 0, all = cal_count(cal); i < all && n < SHOWN; i++) {
+            const Event *e = cal_event(cal, i);
+            if (cal_occurs(cal, i, y, m, d)) found[n].i = i, found[n++].at = e->all_day ? -1 : e->hour * 60 + e->minute;
+        }
+        qsort(found, (size_t)n, sizeof *found, by_time);
+        for (int k = 0; k < n; k++) {
+            const Event *e = cal_event(cal, found[k].i);
+            wchar_t title[TEXT], time[16] = L"All day";
+            title_of(title, e);
+            if (!e->all_day) wsprintfW(time, L"%02d:%02d", e->hour, e->minute);
+            swprintf(day->text[day->n], TEXT, L"%-7ls\t%.90ls%ls", time, title, e->repeat ? L"  \x21BB" : L"");
+            char *key = _strdup(cal_key(cal, found[k].i));
+            if (!key) break;
+            day->keys[day->n] = key;
+            SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)day->text[day->n++]);
+        }
+    }
+    ReleaseSRWLockExclusive(&lock);
+    if (day->n) SendMessageW(list, LB_SETCURSEL, 0, 0);
+    EnableWindow(GetDlgItem(h, IDOK), day->n != 0);
+    EnableWindow(GetDlgItem(h, DELETE_ID), day->n != 0);
+    InvalidateRect(h, NULL, FALSE);
+}
+
+static void fill_rect(HDC dc, RECT r, int ink) {
+    SetBkColor(dc, tint(ink));
+    ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &r, NULL, 0, NULL);
+}
+
+static void frame(HDC dc, RECT r, int ink) {
+    SetDCBrushColor(dc, tint(ink));
+    FrameRect(dc, &r, GetStockObject(DC_BRUSH));
+}
+
+static void write_in(HDC dc, const wchar_t *text, RECT r, COLORREF color, UINT how) {
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+    DrawTextW(dc, text, -1, &r, how | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | DT_EXPANDTABS);
+}
+
+static void push(HWND parent, const wchar_t *text, int id, int x, int y, int w, HFONT f) {
+    child(parent, L"BUTTON", text, WS_TABSTOP | BS_OWNERDRAW, id, x, y, w, 26, f);
+}
+
+// What both windows share: the theme's colours on their controls. Returns 1 when
+// handled.
+static int themed(HWND h, UINT msg, WPARAM w, LPARAM l, LRESULT *out) {
+    HDC dc = (HDC)w;
+    if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX) {
+        int ink = msg == WM_CTLCOLORSTATIC ? INK_BACK : INK_CARD;
+        SetTextColor(dc, tint(msg == WM_CTLCOLORSTATIC ? INK_MUTED : INK_TEXT));
+        SetBkColor(dc, tint(ink));
+        SetDCBrushColor(dc, tint(ink));
+        *out = (LRESULT)GetStockObject(DC_BRUSH);
+        return 1;
+    }
+    if (msg != WM_DRAWITEM) return 0;
+    DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)l;
+    RECT r = d->rcItem;
+    HGDIOBJ old = SelectObject(d->hDC, (HFONT)SendMessageW(d->hwndItem, WM_GETFONT, 0, 0));
+    wchar_t text[TEXT] = L"";
+    *out = TRUE;
+    if (d->CtlType == ODT_LISTBOX) {
+        fill_rect(d->hDC, r, d->itemState & ODS_SELECTED ? INK_DEEP : INK_CARD);
+        if (d->itemID != (UINT)-1) {
+            SendMessageW(d->hwndItem, LB_GETTEXT, d->itemID, (LPARAM)text);
+            r.left += scaled(8), r.right -= scaled(4);
+            write_in(d->hDC, text, r, tint(INK_TEXT), DT_LEFT);
+        }
+    } else {
+        GetWindowTextW(d->hwndItem, text, TEXT);
+        fill_rect(d->hDC, r, d->itemState & ODS_SELECTED ? INK_ACCENT : INK_DEEP);
+        if (d->itemState & ODS_FOCUS) frame(d->hDC, r, INK_ACCENT);
+        COLORREF ink = tint(d->itemState & ODS_DISABLED ? INK_MUTED : INK_TEXT);
+        if (d->CtlID == REPEAT_ID || d->CtlID == REMIND_ID) {
+            r.left += scaled(8), r.right -= scaled(8);
+            write_in(d->hDC, text, r, ink, DT_LEFT);
+            write_in(d->hDC, L"\x25BE", r, ink, DT_RIGHT);
+        } else write_in(d->hDC, text, r, ink, DT_CENTER);
+        if (d->CtlID == ALL_DAY_ID && ((Edit *)GetWindowLongPtrW(h, GWLP_USERDATA))->e.all_day) {
+            HGDIOBJ brush = SelectObject(d->hDC, GetStockObject(DC_BRUSH)), pen = SelectObject(d->hDC, GetStockObject(DC_PEN));
+            drop(d->hDC, d->rcItem.left + scaled(12), (d->rcItem.top + d->rcItem.bottom) / 2 + scaled(2), scaled(4), tint(INK_TEXT));
+            SelectObject(d->hDC, pen);
+            SelectObject(d->hDC, brush);
+        }
+    }
+    SelectObject(d->hDC, old);
+    return 1;
+}
+
+// The editor's text fields, at 96 dpi: id, x, y, width.
+static const int field_at[][4] = {{TITLE_ID, 88, 14, 238}, {WHEN_ID, 88, 50, 110}, {CLOCK_ID, 88, 86, 60}};
+
+static void repeat_name(wchar_t out[32], int repeat, int interval) {
+    static const wchar_t *const unit[] = {L"", L"week", L"month", L"year"};
+    if (!repeat) lstrcpyW(out, L"Never");
+    else if (interval > 1) wsprintfW(out, L"Every %d %ss", interval, unit[repeat]);
+    else wsprintfW(out, L"Every %s", unit[repeat]);
+}
+
+static const int reminders[] = {NO_REMINDER, 0, 10, 60, 1440};
+
+static void remind_name(wchar_t out[32], int before) {
+    if (before == NO_REMINDER) lstrcpyW(out, L"None");
+    else if (!before) lstrcpyW(out, L"At the time");
+    else if (before == 60) lstrcpyW(out, L"1 hour before");
+    else if (before == 1440) lstrcpyW(out, L"1 day before");
+    else if (before < 0) wsprintfW(out, L"%d minutes after", -before);
+    else wsprintfW(out, L"%d minutes before", before);
+}
+
+// A themed popup under button `id`; the choice's index, or -1.
+static int choose(HWND h, int id, const wchar_t names[][32], int n, int checked_one) {
+    HMENU menu = CreatePopupMenu();
+    for (int i = 0; i < n; i++) AppendMenuW(menu, MF_STRING | (i == checked_one ? MF_CHECKED : 0), i + 1, names[i]);
+    RECT r;
+    GetWindowRect(GetDlgItem(h, id), &r);
+    theme_begin(h, menu);
+    int choice = TrackPopupMenu(menu, TPM_RETURNCMD, r.left, r.bottom, 0, h, NULL);
+    theme_end(h);
+    DestroyMenu(menu);
+    return choice - 1;
+}
+
+// Save the editor's fields; 0 leaves it open.
+static int save_event(HWND h, Edit *edit) {
+    Event *e = &edit->e;
+    wchar_t title[TEXT], date[24], time[16], rest[2];
+    GetDlgItemTextW(h, TITLE_ID, title, TEXT);
+    GetDlgItemTextW(h, WHEN_ID, date, 24);
+    GetDlgItemTextW(h, CLOCK_ID, time, 16);
+    if (!title[0]) { complain(h, L"Give the event a title."); return 0; }
+    if (swscanf(date, L"%d-%d-%d %1ls", &e->year, &e->month, &e->day, rest) != 3 || e->year < 1601 || e->year > 9999
+        || e->month < 1 || e->month > 12 || e->day < 1 || e->day > cal_days_in(e->year, e->month)) {
+        complain(h, L"Write the date as year-month-day, like 2027-01-31.");
+        return 0;
+    }
+    if (e->all_day) e->hour = e->minute = 0;
+    else if (swscanf(time, L"%d:%d %1ls", &e->hour, &e->minute, rest) != 2 || e->hour < 0 || e->hour > 23 || e->minute < 0 || e->minute > 59) {
+        complain(h, L"Write the time as hours:minutes, like 14:30.");
+        return 0;
+    }
+    // An untouched title keeps the stored one, which may be longer.
+    if (wcscmp(title, edit->title) && !WideCharToMultiByte(CP_UTF8, 0, title, -1, e->summary, sizeof e->summary, NULL, NULL)) return 0;
+    SYSTEMTIME now_time;
+    GetLocalTime(&now_time);
+    int64_t now = local_now(&now_time);
+    const Event *was = &edit->was;
+    // Ring at once when the reminder of a new or moved event is already past.
+    int anew = !edit->key || was->reminder != e->reminder || was->year != e->year || was->month != e->month || was->day != e->day
+        || was->all_day != e->all_day || was->hour != e->hour || was->minute != e->minute;
+    AcquireSRWLockExclusive(&lock);
+    int ok = refresh();
+    if (ok) {
+        int i = cal_put(cal, edit->key ? cal_find(cal, edit->key) : -1, e);
+        int64_t at, after = now - e->reminder - (e->all_day ? 1440 : 1);
+        if (i >= 0 && anew && e->reminder != NO_REMINDER && cal_due(cal, i, after, after, now, &at)) ring_event(i, at, &now_time);
+        ok = i >= 0 && commit_store();
+        if (!ok) cal_free(cal), cal = NULL;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    if (!ok) { complain(h, L"The calendar file could not be saved."); return 0; }
+    changed();
+    return 1;
+}
+
+static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    Edit *edit = (Edit *)GetWindowLongPtrW(h, GWLP_USERDATA);
+    LRESULT out;
+    if (!edit) return DefWindowProcW(h, msg, w, l);
+    if (themed(h, msg, w, l, &out)) return out;
+    switch (msg) {
+    case WM_ERASEBKGND:
+    case WM_PRINTCLIENT: {
+        RECT r;
+        GetClientRect(h, &r);
+        fill_rect((HDC)w, r, INK_BACK);
+        for (int i = 0; i < 3; i++) {  // the fields' boxes
+            RECT box = {scaled(field_at[i][1] - 6), scaled(field_at[i][2]), scaled(field_at[i][1] + field_at[i][3] + 6), scaled(field_at[i][2] + 26)};
+            fill_rect((HDC)w, box, INK_CARD);
+            frame((HDC)w, box, INK_DEEP);
+        }
+        return 1;
+    }
+    case WM_COMMAND:
+        if (LOWORD(w) == IDCANCEL || (LOWORD(w) == IDOK && save_event(h, edit))) DestroyWindow(h);
+        else if (LOWORD(w) == ALL_DAY_ID) {
+            edit->e.all_day = !edit->e.all_day;
+            EnableWindow(GetDlgItem(h, CLOCK_ID), !edit->e.all_day);
+            InvalidateRect(GetDlgItem(h, ALL_DAY_ID), NULL, FALSE);
+        } else if (LOWORD(w) == REPEAT_ID) {
+            wchar_t names[4][32];
+            for (int i = 0; i < 4; i++) repeat_name(names[i], i, i == edit->was.repeat ? edit->was.interval : 1);
+            int i = choose(h, REPEAT_ID, names, 4, edit->e.repeat);
+            if (i >= 0) {
+                edit->e.repeat = i;
+                SetDlgItemTextW(h, REPEAT_ID, names[i]);
+            }
+        } else if (LOWORD(w) == REMIND_ID) {
+            wchar_t names[5][32];
+            int now_at = -1;
+            for (int i = 0; i < 5; i++) {
+                remind_name(names[i], reminders[i]);
+                if (reminders[i] == edit->e.reminder) now_at = i;
+            }
+            int i = choose(h, REMIND_ID, names, 5, now_at);
+            if (i >= 0) {
+                edit->e.reminder = reminders[i];
+                SetDlgItemTextW(h, REMIND_ID, names[i]);
+            }
+        }
+        return 0;
+    }
+    return DefWindowProcW(h, msg, w, l);
+}
+
+// Edit the event `key`, or a new one on `date`, over the day window.
+static void edit_event(HWND owner, const char *key, int date, HFONT f) {
+    static Edit edit;  // one day window at a time
+    ZeroMemory(&edit, sizeof edit);
+    edit.e.year = date / 10000, edit.e.month = date / 100 % 100, edit.e.day = date % 100;
+    edit.e.hour = 9, edit.e.interval = 1, edit.e.reminder = NO_REMINDER;
+    if (key) {
+        AcquireSRWLockExclusive(&lock);
+        int i = refresh() ? cal_find(cal, key) : -1;
+        if (i >= 0) edit.e = *cal_event(cal, i), edit.key = _strdup(key);
+        ReleaseSRWLockExclusive(&lock);
+        if (!edit.key) return;
+    }
+    edit.was = edit.e;
+    title_of(edit.title, &edit.e);
+    HWND h = open_window(L"bc_event", key ? L"Edit event" : L"New event", edit_proc, scaled(340), scaled(238));
+    if (h) {
+        blood_frame(h);
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)&edit);
+        static const wchar_t *const labels[] = {L"Title", L"Date", L"Time", L"Repeat", L"Reminder"};
+        for (int i = 0; i < 5; i++) child(h, L"STATIC", labels[i], 0, 0, 14, 19 + i * 36, 62, 20, f);
+        wchar_t value[3][TEXT];
+        lstrcpyW(value[0], edit.title);
+        wsprintfW(value[1], L"%04d-%02d-%02d", edit.e.year, edit.e.month, edit.e.day);
+        wsprintfW(value[2], L"%02d:%02d", edit.e.all_day ? 9 : edit.e.hour, edit.e.minute);
+        for (int i = 0; i < 3; i++) {
+            const int *at = field_at[i];
+            HWND box = CreateWindowExW(0, L"EDIT", value[i], WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, scaled(at[1]), scaled(at[2] + 5), scaled(at[3]), scaled(18), h, (HMENU)(INT_PTR)at[0], NULL, NULL);
+            SendMessageW(box, WM_SETFONT, (WPARAM)f, TRUE);
+            SendMessageW(box, EM_SETLIMITTEXT, i ? 10 : TEXT - 1, 0);
+        }
+        EnableWindow(GetDlgItem(h, CLOCK_ID), !edit.e.all_day);
+        push(h, L"All day", ALL_DAY_ID, 222, 50, 110, f);
+        wchar_t name[32];
+        repeat_name(name, edit.e.repeat, edit.e.interval);
+        push(h, name, REPEAT_ID, 82, 122, 250, f);
+        remind_name(name, edit.e.reminder);
+        push(h, name, REMIND_ID, 82, 158, 250, f);
+        push(h, L"Save", IDOK, 166, 200, 80, f);
+        push(h, L"Cancel", IDCANCEL, 252, 200, 80, f);
+        EnableWindow(owner, FALSE);
+        SetFocus(GetDlgItem(h, TITLE_ID));
+        serve(h);
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
+    }
+    free(edit.key);
+}
+
+static void delete_event(HWND h, const char *key) {
+    wchar_t title[TEXT], question[TEXT + 64];
+    AcquireSRWLockExclusive(&lock);
+    int i = refresh() ? cal_find(cal, key) : -1, repeats = 0;
+    if (i >= 0) title_of(title, cal_event(cal, i)), repeats = cal_event(cal, i)->repeat;
+    ReleaseSRWLockExclusive(&lock);
+    if (i < 0) return;
+    swprintf(question, TEXT + 64, repeats ? L"Delete every repeat of \x201C%ls\x201D?" : L"Delete \x201C%ls\x201D?", title);
+    if (MessageBoxW(h, question, L"Calendar", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+    AcquireSRWLockExclusive(&lock);
+    int ok = refresh();
+    if (ok && (i = cal_find(cal, key)) >= 0) {
+        cal_remove(cal, i);
+        ok = commit_store();
+    }
+    ReleaseSRWLockExclusive(&lock);
+    if (!ok) complain(h, L"The calendar file could not be saved.");
+    changed();
+}
+
+static LRESULT CALLBACK day_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    Day *day = (Day *)GetWindowLongPtrW(h, GWLP_USERDATA);
+    LRESULT out;
+    if (!day) return DefWindowProcW(h, msg, w, l);
+    if (themed(h, msg, w, l, &out)) return out;
+    switch (msg) {
+    case WM_MEASUREITEM: ((MEASUREITEMSTRUCT *)l)->itemHeight = scaled(26); return TRUE;
+    case WM_ERASEBKGND:
+    case WM_PRINTCLIENT: {
+        HDC dc = (HDC)w;
+        RECT r;
+        GetClientRect(h, &r);
+        fill_rect(dc, r, INK_BACK);
+        r.bottom = scaled(40);
+        fill_rect(dc, r, INK_DEEP);
+        SYSTEMTIME t = {(WORD)(day->date / 10000), (WORD)(day->date / 100 % 100), 0, (WORD)(day->date % 100)};
+        wchar_t text[64];
+        if (!GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &t, L"dddd d MMMM yyyy", text, 64, NULL)) text[0] = 0;
+        HFONT serif = CreateFontW(-scaled(17), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
+        HGDIOBJ old = SelectObject(dc, serif);
+        write_in(dc, text, r, tint(INK_TEXT), DT_CENTER);
+        SelectObject(dc, old);
+        DeleteObject(serif);
+        RECT list = {scaled(11), scaled(51), scaled(329), scaled(249)};
+        frame(dc, list, INK_DEEP);
+        return 1;
+    }
+    case WM_APP:  // another day was clicked
+        day->date = day_wanted;
+        fill(h, day);
+        return 0;
+    case WM_COMMAND: {
+        int id = LOWORD(w), at = (int)SendDlgItemMessageW(h, LIST_ID, LB_GETCURSEL, 0, 0);
+        const char *key = at >= 0 && at < day->n ? day->keys[at] : NULL;
+        HFONT f = (HFONT)SendDlgItemMessageW(h, LIST_ID, WM_GETFONT, 0, 0);
+        if (id == IDCANCEL) DestroyWindow(h);
+        else if (id == DELETE_ID && key) delete_event(h, key), fill(h, day);
+        else if (id == ADD_ID || (id == IDOK && !key)) edit_event(h, NULL, day->date, f), fill(h, day);
+        else if (id == IDOK || (id == LIST_ID && HIWORD(w) == LBN_DBLCLK && key)) edit_event(h, key, day->date, f), fill(h, day);
+        return 0;
+    }
+    }
+    return DefWindowProcW(h, msg, w, l);
+}
+
+static DWORD WINAPI day_thread(void *unused) {
+    (void)unused;
+    load_controls();
+    static Day day;
+    day.date = day_wanted;
+    HWND h = open_window(L"bc_day", L"Day", day_proc, scaled(340), scaled(298));
+    if (h) {
+        HFONT f = font();
+        blood_frame(h);
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)&day);
+        child(h, L"LISTBOX", L"", WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT, LIST_ID, 12, 52, 316, 196, f);
+        push(h, L"Add", ADD_ID, 12, 260, 90, f);
+        push(h, L"Edit", IDOK, 125, 260, 90, f);
+        push(h, L"Delete", DELETE_ID, 238, 260, 90, f);
+        day_window = h;
+        fill(h, &day);
+        SetFocus(GetDlgItem(h, day.n ? LIST_ID : ADD_ID));
+        serve(h);
+        day_window = NULL;
+        DeleteObject(f);
+    }
+    while (day.n) free(day.keys[--day.n]);
+    day_running = 0;
+    return 0;
+}
+
+static void open_day(int date) {
+    day_wanted = date;
+    if (!InterlockedExchange(&day_running, 1)) start(day_thread, NULL);
+    else if (day_window) PostMessageW(day_window, WM_APP, 0, 0), SetForegroundWindow(day_window);
+}
+
+// ---- importing ----
+
+static volatile LONG importing;
+
+static DWORD WINAPI import_file(void *unused) {
+    (void)unused;
+    load_controls();
+    wchar_t name[MAX_PATH] = L"";
+    OPENFILENAMEW open = {sizeof open};
+    open.lpstrFilter = L"Calendar files (*.ics)\0*.ics\0All files\0*.*\0";
+    open.lpstrFile = name;
+    open.nMaxFile = MAX_PATH;
+    open.lpstrTitle = L"Import calendar file";
+    open.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+    if (GetOpenFileNameW(&open)) {
+        DWORD n = 0;
+        char *text = read_all(name, &n);
+        Cal *from = text ? cal_parse(text, n) : NULL;
+        Imported done = {0};
+        int ok = from != NULL;
+        free(text);
+        if (ok && cal_count(from)) {
+            AcquireSRWLockExclusive(&lock);
+            ok = refresh() && cal_import(cal, from, &done) && commit_store();
+            if (!ok) cal_free(cal), cal = NULL;
+            ReleaseSRWLockExclusive(&lock);
+        }
+        cal_free(from);
+        wchar_t said[320];
+        if (!ok) lstrcpyW(said, L"The file could not be imported.");
+        else {
+            wsprintfW(said, L"Events added: %d\nEvents updated: %d", done.added, done.updated);
+            if (done.single) wsprintfW(said + lstrlenW(said), L"\n\nOn their first date only, as their repeat rule is not supported: %d", done.single);
+        }
+        MessageBoxW(NULL, said, L"Import calendar", MB_OK | MB_TOPMOST | MB_SETFOREGROUND | (ok ? MB_ICONINFORMATION : MB_ICONWARNING));
+        changed();
+    }
+    importing = 0;
+    return 0;
 }
 
 static void CALLBACK clock_moved(HWINEVENTHOOK hook, DWORD event, HWND h, LONG object, LONG child_id, DWORD thread, DWORD ms) {
@@ -524,13 +1204,11 @@ static LRESULT CALLBACK calendar_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         static const int step[] = {-12, -1, 1, 12};
         if (arrow >= 0) turn_month(h, step[arrow]);
         else if (!attached && x > client.right - scaled(28) && y > client.bottom - scaled(24)) dismiss(h);
-        else if (y < scaled(HEAD)) whole_year = !whole_year, reshape(h);
-        else if (whole_year) {
-            for (int m = 0; m < 12; m++) {
-                RECT r = mini(m);
-                POINT p = {x, y};
-                if (PtInRect(&r, p)) month = m + 1, whole_year = 0, reshape(h);
-            }
+        else if (y < scaled(HEAD)) view = view ? MONTH : YEAR, reshape(h);
+        else {
+            int m, date = day_at(h, x, y, &m);
+            if (date) open_day(date);
+            else if (m) month = m, view = MONTH, reshape(h);
         }
         return 0;
     }
@@ -541,7 +1219,8 @@ static LRESULT CALLBACK calendar_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         else if (w == VK_LEFT) turn_month(h, -1);
         else if (w == VK_RIGHT) turn_month(h, 1);
         else if (w == VK_HOME) today(h);
-        else if (w == 'Y') whole_year = !whole_year, reshape(h);
+        else if (w == 'Y') view = view == YEAR ? MONTH : YEAR, reshape(h);
+        else if (w == 'P') view = view == PLAN ? MONTH : PLAN, reshape(h);
         return 0;
     case WM_CLOSE: dismiss(h); return 0;
     case WM_APP:  // from the menu: close, or take up the other view
@@ -700,7 +1379,9 @@ void agenda_menu(HMENU top, HMENU options) {
         AppendMenuW(alarms, MF_POPUP, (UINT_PTR)one, label);
     }
     AppendMenuW(top, MF_STRING | (shown ? MF_CHECKED : 0), CALENDAR, L"Calendar");
-    AppendMenuW(top, MF_STRING | (shown && whole_year ? MF_CHECKED : 0), WHOLE_YEAR, L"Year calendar");
+    AppendMenuW(top, MF_STRING | (shown && view == YEAR ? MF_CHECKED : 0), WHOLE_YEAR, L"Year calendar");
+    AppendMenuW(top, MF_STRING | (shown && view == PLAN ? MF_CHECKED : 0), PLANNER, L"Year planner");
+    AppendMenuW(top, MF_STRING, IMPORT, L"Import calendar file...");
     AppendMenuW(options, MF_STRING | (attached ? MF_CHECKED : 0), ATTACH, L"Attach calendar to clock");
     AppendMenuW(top, MF_POPUP, (UINT_PTR)alarms, L"Alarms");
 }
@@ -712,8 +1393,9 @@ int agenda_choose(uint32_t choice) {
         remember(L"shown", shown);
         if (shown) restore_calendar();
         else if (calendar_window) PostMessageW(calendar_window, WM_APP, 0, 0);
-    } else if (choice == WHOLE_YEAR) {
-        whole_year = !(shown && whole_year);
+    } else if (choice == WHOLE_YEAR || choice == PLANNER) {
+        int want = choice == PLANNER ? PLAN : YEAR;
+        view = shown && view == want ? MONTH : want;
         shown = 1;
         remember(L"shown", 1);
         if (calendar_window) PostMessageW(calendar_window, WM_APP, 1, 0);
@@ -722,6 +1404,8 @@ int agenda_choose(uint32_t choice) {
         attached = !attached;
         remember(L"attached", attached);
         if (calendar_window) PostMessageW(calendar_window, WM_APP, 0, 0);  // reopens
+    } else if (choice == IMPORT) {
+        if (!InterlockedExchange(&importing, 1)) start(import_file, NULL);
     } else if (choice == PLACE) {
         if (!InterlockedExchange(&open_place, 1)) start(ask_place, NULL);
     } else if (choice == NEW_ALARM) {

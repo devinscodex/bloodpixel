@@ -133,7 +133,10 @@ Desktop text, widgets, pointer and keyboard events, resizable windows, Linux.
 
 ## Calendar and alarms (Windows)
 
-Right-click the clock: **Calendar**, **Alarms** to add or delete. In the calendar, the arrows or the wheel change month (double arrows: year) and clicking the title switches between one month and the whole year (also **Year calendar** in the menu); Home returns to today.
+Right-click the clock: **Calendar**, **Alarms** to add or delete. In the calendar, the arrows or the wheel change month (double arrows: year) and clicking the title switches between one month and the whole year (also **Year calendar** in the menu); Home returns to today. **Year planner** shows a row for each month with the days running across, weekdays aligned (P in the calendar; Y for the year).
+Click a day in any view to list its events and add, edit or delete them: title, date, all day or time, repeat (week, month, year) and a reminder. Days with events carry a drop of blood. A repeating event is edited and deleted as a whole series, and a month or year without its date (31st, 29 February) is passed over.
+Events are kept in `%APPDATA%\bpx\calendar.ics`; what the clock does not understand in it is left as it was. **Import calendar file...** reads an `.ics` file: importing an event again updates it, `TZID` times are read as local, and other repeat rules show on the first date only. An event shows on its start date only, even if it lasts several days.
+Reminders ring like alarms (an all-day event is timed from midnight); one for a single event missed while the clock was closed rings at the next start, those of repeating events only while it runs.
 The calendar sits under the clock and follows it; untick **Attach calendar to clock** to drag it anywhere.
 Alarms are lines of `%APPDATA%\bpx\alarms.txt` (`once 2027-01-02 14:00 text`, `daily 07:30 text`) and ring
 only while the clock runs; a one-time alarm missed while it was closed rings at the next start.
