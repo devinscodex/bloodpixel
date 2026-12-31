@@ -1357,6 +1357,63 @@ static DWORD WINAPI ask_place(void *unused) {
     return 0;
 }
 
+// The timer rings the way an alarm does.
+void clock_ring(uint32_t minutes) {
+    Alarm *a = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *a);
+    if (!a) return;
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    a->hour = now.wHour, a->minute = now.wMinute;
+    swprintf(a->text, TEXT, L"The %u-minute timer is over.", minutes);
+    start(ring, a);
+}
+
+// "Custom..." asks on its own thread, then wakes the clock, which takes the
+// minutes from here.
+static volatile LONG open_timer, custom_minutes;
+static HWND timed;
+
+uint32_t clock_custom(void) { return (uint32_t)InterlockedExchange(&custom_minutes, 0); }
+
+static LRESULT CALLBACK timer_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_COMMAND && LOWORD(w) == IDOK) {
+        UINT n = GetDlgItemInt(h, MESSAGE_ID, NULL, FALSE);
+        if (n < 1 || n > 1440) {
+            MessageBoxW(h, L"From 1 to 1440 minutes.", L"Timer", MB_OK | MB_ICONWARNING);
+            return 0;
+        }
+        InterlockedExchange(&custom_minutes, (LONG)n);
+        PostMessageW(timed, WM_APP + 1, 0, 0);
+        DestroyWindow(h);
+        return 0;
+    }
+    if (msg == WM_COMMAND && LOWORD(w) == IDCANCEL) { DestroyWindow(h); return 0; }
+    return DefWindowProcW(h, msg, w, l);
+}
+
+static DWORD WINAPI ask_timer(void *unused) {
+    (void)unused;
+    load_controls();
+    HWND h = open_window(L"bc_timer", L"Timer", timer_proc, scaled(220), scaled(90));
+    HFONT f = font();
+    child(h, L"STATIC", L"Minutes", 0, 0, 12, 15, 60, 20, f);
+    HWND edit = child(h, L"EDIT", L"15", WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL, MESSAGE_ID, 80, 12, 128, 24, f);
+    SendMessageW(edit, EM_SETLIMITTEXT, 4, 0);
+    SendMessageW(edit, EM_SETSEL, 0, -1);
+    child(h, L"BUTTON", L"OK", WS_TABSTOP | BS_DEFPUSHBUTTON, IDOK, 42, 52, 80, 26, f);
+    child(h, L"BUTTON", L"Cancel", WS_TABSTOP, IDCANCEL, 128, 52, 80, 26, f);
+    SetFocus(edit);
+    serve(h);
+    DeleteObject(f);
+    open_timer = 0;
+    return 0;
+}
+
+void agenda_ask_timer(HWND clock) {
+    timed = clock;
+    if (!InterlockedExchange(&open_timer, 1)) start(ask_timer, NULL);
+}
+
 // The alarms as the menu last listed them.
 static Alarm listed[LIMIT];
 

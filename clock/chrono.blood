@@ -1,0 +1,219 @@
+namespace clock
+
+// Stopwatch, timer, the three small dials and the readout under the face. Times
+// are wall-clock milliseconds (`Menu.now`, UTC), so they run on while the clock
+// is closed and do not care about midnight.
+
+@derive(Copy) struct Chrono {
+    /// When the stopwatch last started; 0 while paused.
+    sw_start: u64
+    /// Stopwatch time collected before that.
+    sw_held: u64
+    timer_start: u64
+    /// 0: no timer.
+    timer_length: u64
+}
+
+fn since(start: u64, now: u64) -> u64 {
+    // The PC's clock may have been set back.
+    if now > start { now - start } else { 0u64 }
+}
+
+fn elapsed(c: Chrono, now: u64) -> u64 {
+    c.sw_held + (if c.sw_start != 0u64 { since(c.sw_start, now) } else { 0u64 })
+}
+
+fn toggle_watch(mut c: Chrono, now: u64) {
+    if c.sw_start == 0u64 {
+        c.sw_start = now
+    } else {
+        c.sw_held = elapsed(c, now)
+        c.sw_start = 0u64
+    }
+}
+
+fn reset_watch(mut c: Chrono) {
+    c.sw_start = 0u64
+    c.sw_held = 0u64
+}
+
+fn set_timer(mut c: Chrono, now: u64, minutes: u32) {
+    c.timer_start = now
+    c.timer_length = minutes.to_u64() * 60000u64
+}
+
+/// Left on the timer; 0 when it is over or there is none.
+fn remaining(c: Chrono, now: u64) -> u64 {
+    let gone = since(c.timer_start, now)
+    if gone < c.timer_length { c.timer_length - gone } else { 0u64 }
+}
+
+/// Whether the readout row is shown.
+fn timing(c: Chrono) -> bool {
+    c.sw_start != 0u64 || c.sw_held != 0u64 || c.timer_length != 0u64
+}
+
+fn bone() -> bpx.Color { bpx.Color { r: 232u8, g: 220u8, b: 200u8 } }
+fn blood() -> bpx.Color { bpx.Color { r: 208u8, g: 28u8, b: 42u8 } }
+fn night() -> bpx.Color { bpx.Color { r: 17u8, g: 8u8, b: 9u8 } }
+
+/// Centre of a small dial: 0 seconds (at nine), 1 stopwatch minutes (at three),
+/// 2 timer (at six).
+fn dial_at(which: u32, side: u64, cx: f32, cy: f32) -> (f32, f32) {
+    let off = side.to_f32() * 0.17
+    if which == 0u32 { (cx - off, cy) } else if which == 1u32 { (cx + off, cy) } else { (cx, cy + off) }
+}
+
+fn dial_radius(side: u64) -> f32 { side.to_f32() * 0.095 }
+
+/// The pixels a small dial covers.
+fn dial_area(which: u32, side: u64, cx: f32, cy: f32) -> Rect {
+    let (x, y) = dial_at(which, side, cx, cy)
+    let r = dial_radius(side) + 2.0
+    Rect { x0: bpx.clamp_to(x - r, side), y0: bpx.clamp_to(y - r, side), x1: bpx.clamp_to(x + r + 1.0, side), y1: bpx.clamp_to(y + r + 1.0, side) }
+}
+
+/// The still parts of the dials: a dark disc with a rim and twelve ticks, which
+/// reads on light and dark faces alike.
+fn dial_plates(mut out: [u8], side: u64, cx: f32, cy: f32) {
+    let r = dial_radius(side)
+    for which in 0..3u32 {
+        let (x, y) = dial_at(which, side, cx, cy)
+        bpx.line(mut out, side, x, y, x, y, r * 2.0, bpx.Color { r: 150u8, g: 110u8, b: 100u8 })
+        bpx.line(mut out, side, x, y, x, y, r * 2.0 - 2.4, night())
+        for tick in 0..12u32 {
+            let angle = tick.to_f32() / 12.0 * 6.2831855
+            let inner = r * (if tick % 3u32 == 0u32 { 0.68 } else { 0.8 })
+            bpx.line(mut out, side, x + angle.sin() * inner, y - angle.cos() * inner, x + angle.sin() * r * 0.88, y - angle.cos() * r * 0.88, 1.0, bone())
+        }
+    }
+}
+
+fn needle(mut out: [u8], side: u64, x: f32, y: f32, turn: f32, ink: bpx.Color) {
+    let r = dial_radius(side)
+    let angle = turn * 6.2831855
+    bpx.line(mut out, side, x, y, x + angle.sin() * r * 0.8, y - angle.cos() * r * 0.8, (r * 0.1).max(1.4), ink)
+    bpx.line(mut out, side, x, y, x, y, (r * 0.24).max(3.0), ink)
+}
+
+/// The needles at `second` past the minute, and the timer's share left as an arc.
+fn dial_needles(mut out: [u8], side: u64, cx: f32, cy: f32, c: Chrono, now: u64, second: u32) {
+    let (sx, sy) = dial_at(0u32, side, cx, cy)
+    needle(mut out, side, sx, sy, second.to_f32() / 60.0, bone())
+    let (wx, wy) = dial_at(1u32, side, cx, cy)
+    needle(mut out, side, wx, wy, (elapsed(c, now) / 1000u64 % 3600u64).to_f32() / 3600.0, blood())
+    let (tx, ty) = dial_at(2u32, side, cx, cy)
+    let share = if c.timer_length != 0u64 { remaining(c, now).to_f32() / c.timer_length.to_f32() } else { 0.0 }
+    let r = dial_radius(side) * 0.55
+    let steps = (share * 48.0).ceil().to_u32()
+    for n in 0..steps {
+        let a = share * 6.2831855 * n.to_f32() / steps.to_f32()
+        let b = share * 6.2831855 * (n + 1u32).to_f32() / steps.to_f32()
+        bpx.line(mut out, side, tx + a.sin() * r, ty - a.cos() * r, tx + b.sin() * r, ty - b.cos() * r, r * 0.3, bpx.Color { r: 179u8, g: 18u8, b: 31u8 })
+    }
+    needle(mut out, side, tx, ty, share, bone())
+}
+
+// The readout's digits are seven segments on a 6 by 11 grid, scaled by `k`.
+
+fn digit(mut out: [u8], w: u64, x: f32, y: f32, k: f32, value: u64) {
+    let masks: [u8; 10] = [0x3Fu8, 0x06u8, 0x5Bu8, 0x4Fu8, 0x66u8, 0x6Du8, 0x7Du8, 0x07u8, 0x7Fu8, 0x6Fu8]
+    let ends: [(f32, f32, f32, f32); 7] = [
+        (0.0, 0.0, 6.0, 0.0),
+        (6.0, 0.0, 6.0, 5.5),
+        (6.0, 5.5, 6.0, 11.0),
+        (0.0, 11.0, 6.0, 11.0),
+        (0.0, 5.5, 0.0, 11.0),
+        (0.0, 0.0, 0.0, 5.5),
+        (0.0, 5.5, 6.0, 5.5),
+    ]
+    let mask = masks[value]
+    let bit = 1u8
+    for (x0, y0, x1, y1) in ends {
+        if mask & bit != 0u8 { bpx.line(mut out, w, x + x0 * k, y + y0 * k, x + x1 * k, y + y1 * k, 1.6 * k, bone()) }
+        bit = bit << 1u8
+    }
+}
+
+/// Grid units the text of `ms` takes.
+fn time_width(ms: u64, tenths: bool) -> f32 {
+    let hours = ms / 3600000u64
+    let digits = if hours >= 10u64 { 6.0 } else if hours > 0u64 { 5.0 } else if ms >= 600000u64 { 4.0 } else { 3.0 }
+    digits * 9.0 + (if hours > 0u64 { 10.0 } else { 5.0 }) + (if tenths { 14.0 } else { 0.0 })
+}
+
+/// Draw `ms` as h:mm:ss or m:ss, with `.t` for tenths, from `x` rightwards.
+fn time_text(mut out: [u8], w: u64, x: f32, y: f32, k: f32, ms: u64, tenths: bool) {
+    let hours = ms / 3600000u64
+    let minutes = ms / 60000u64 % 60u64
+    let at = x
+    if hours >= 10u64 {
+        digit(mut out, w, at, y, k, hours / 10u64 % 10u64)
+        at += 9.0 * k
+    }
+    if hours > 0u64 {
+        digit(mut out, w, at, y, k, hours % 10u64)
+        at += 9.0 * k
+        colon(mut out, w, at, y, k)
+        at += 5.0 * k
+    }
+    if hours > 0u64 || minutes >= 10u64 {
+        digit(mut out, w, at, y, k, minutes / 10u64)
+        at += 9.0 * k
+    }
+    digit(mut out, w, at, y, k, minutes % 10u64)
+    at += 9.0 * k
+    colon(mut out, w, at, y, k)
+    at += 5.0 * k
+    digit(mut out, w, at, y, k, ms / 10000u64 % 6u64)
+    at += 9.0 * k
+    digit(mut out, w, at, y, k, ms / 1000u64 % 10u64)
+    at += 9.0 * k
+    if tenths {
+        bpx.line(mut out, w, at + k, y + 11.0 * k, at + k, y + 11.0 * k, 2.2 * k, bone())
+        digit(mut out, w, at + 5.0 * k, y, k, ms / 100u64 % 10u64)
+    }
+}
+
+fn colon(mut out: [u8], w: u64, x: f32, y: f32, k: f32) {
+    bpx.line(mut out, w, x + k, y + 3.0 * k, x + k, y + 3.0 * k, 2.2 * k, bone())
+    bpx.line(mut out, w, x + k, y + 8.0 * k, x + k, y + 8.0 * k, 2.2 * k, bone())
+}
+
+/// The row from `top`, `BAR` high: stopwatch time with tenths and the timer's
+/// time left (rounded up), each behind its sign.
+fn readout(mut out: [u8], w: u64, top: u64, c: Chrono, now: u64) {
+    for p in top * w..(top + BAR) * w {
+        let o = p * 4u64
+        out[o] = 0u8
+        out[o + 1u64] = 0u8
+        out[o + 2u64] = 0u8
+        out[o + 3u64] = 200u8
+    }
+    let watch = c.sw_start != 0u64 || c.sw_held != 0u64
+    let timer = c.timer_length != 0u64
+    let run = elapsed(c, now)
+    let left = (remaining(c, now) + 999u64) / 1000u64 * 1000u64
+    let total = (if watch { 14.0 + time_width(run, true) } else { 0.0 }) + (if timer { 14.0 + time_width(left, false) } else { 0.0 }) + (if watch && timer { 12.0 } else { 0.0 })
+    let k = (w.to_f32() / (total + 8.0)).min(1.0)
+    let x = (w.to_f32() - total * k) / 2.0
+    let y = top.to_f32() + (BAR.to_f32() - 11.0 * k) / 2.0
+    let mid = y + 5.5 * k
+    if watch {
+        // A stopwatch: a ring, its crown and a hand.
+        bpx.line(mut out, w, x + 5.0 * k, mid + k, x + 5.0 * k, mid + k, 10.0 * k, blood())
+        bpx.line(mut out, w, x + 5.0 * k, mid + k, x + 5.0 * k, mid + k, 7.0 * k, night())
+        bpx.line(mut out, w, x + 5.0 * k, mid - 6.0 * k, x + 5.0 * k, mid - 4.0 * k, 2.0 * k, blood())
+        bpx.line(mut out, w, x + 5.0 * k, mid + k, x + 7.0 * k, mid - k, 1.2 * k, bone())
+        time_text(mut out, w, x + 14.0 * k, y, k, run, true)
+        x += (14.0 + time_width(run, true) + 12.0) * k
+    }
+    if timer {
+        // An hourglass.
+        bpx.line(mut out, w, x + k, y, x + 9.0 * k, y, 1.6 * k, blood())
+        bpx.line(mut out, w, x + k, y + 11.0 * k, x + 9.0 * k, y + 11.0 * k, 1.6 * k, blood())
+        bpx.line(mut out, w, x + 2.0 * k, y + k, x + 8.0 * k, y + 10.0 * k, 1.4 * k, blood())
+        bpx.line(mut out, w, x + 8.0 * k, y + k, x + 2.0 * k, y + 10.0 * k, 1.4 * k, blood())
+        time_text(mut out, w, x + 14.0 * k, y, k, left, false)
+    }
+}

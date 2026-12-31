@@ -10,7 +10,8 @@
 // Shared with the face picker.
 wchar_t presets[MAX_PATH], favorites[MAX_PATH], current[MAX_PATH], chosen[MAX_PATH];
 
-enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, TOGGLE_WEATHER = 11, TOGGLE_LOCK = 12, STARTUP = 13, PLACE = 44, PICK_THEME = 60, NUMERALS = 80, RESIZE = 1000 };
+enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, TOGGLE_WEATHER = 11, TOGGLE_LOCK = 12, STARTUP = 13, PLACE = 44, PICK_THEME = 60, NUMERALS = 80, RESIZE = 1000,
+       TOGGLE_DIALS = 14, WATCH_TOGGLE = 15, WATCH_RESET = 16, TIMER_CANCEL = 17, TIMER_CUSTOM = 18, TIMER = 10000 };
 enum { THEMES = 16 };
 extern wchar_t theme_name[64];
 
@@ -20,6 +21,7 @@ void weather_text(wchar_t *out, int n);
 void agenda_init(const wchar_t *beside);
 void agenda_menu(HMENU top, HMENU options);
 int agenda_choose(uint32_t choice);
+void agenda_ask_timer(HWND clock);
 void faces_open(HWND owner);
 void theme_begin(HWND owner, HMENU menu);
 void theme_end(HWND owner);
@@ -173,10 +175,24 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
         AppendMenuW(numerals, MF_STRING | MF_GRAYED, 0, L"Part of this face's picture");
     }
     AppendMenuW(show, MF_POPUP, (UINT_PTR)numerals, L"Numerals");
+    AppendMenuW(show, MF_STRING | (flags & 64 ? MF_CHECKED : 0), TOGGLE_DIALS, L"Chronograph dials");
+    HMENU timing = CreatePopupMenu();
+    AppendMenuW(timing, MF_STRING, WATCH_TOGGLE, flags & 128 ? L"Pause stopwatch" : L"Start stopwatch");
+    AppendMenuW(timing, MF_STRING | (flags & 8192 ? 0 : MF_GRAYED), WATCH_RESET, L"Reset stopwatch");
+    AppendMenuW(timing, MF_SEPARATOR, 0, NULL);
+    static const int presets_of[] = {1, 5, 10, 25};
+    for (int i = 0; i < 4; i++) {
+        wchar_t text[32];
+        wsprintfW(text, L"Timer: %d minute%s", presets_of[i], presets_of[i] > 1 ? L"s" : L"");
+        AppendMenuW(timing, MF_STRING, TIMER + presets_of[i], text);
+    }
+    AppendMenuW(timing, MF_STRING, TIMER_CUSTOM, L"Timer: Custom...");
+    AppendMenuW(timing, MF_STRING | (flags & 4096 ? 0 : MF_GRAYED), TIMER_CANCEL, L"Cancel timer");
     AppendMenuW(options, MF_STRING | (flags & 4 ? MF_CHECKED : 0), TOGGLE_TOP, L"Always on top");
     AppendMenuW(options, MF_STRING | (flags & 16 ? MF_CHECKED : 0), TOGGLE_LOCK, L"Lock position and size");
     AppendMenuW(options, MF_STRING | (starts_with_windows() ? MF_CHECKED : 0), STARTUP, L"Start with Windows");
     AppendMenuW(top, MF_POPUP, (UINT_PTR)show, L"Show");
+    AppendMenuW(top, MF_POPUP, (UINT_PTR)timing, L"Stopwatch && timer");
     AppendMenuW(top, MF_SEPARATOR, 0, NULL);
     agenda_menu(top, options);
     AppendMenuW(top, MF_POPUP, (UINT_PTR)options, L"Options");
@@ -190,6 +206,7 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     theme_end(h);
     DestroyMenu(top);
     if (choice == STARTUP) toggle_startup();
+    else if (choice == TIMER_CUSTOM) agenda_ask_timer(h);
     else if (choice == FACES) faces_open(h);
     else if (choice == EDIT_THEME) edit_theme();
     else if (choice == FOLDER) {
@@ -210,6 +227,12 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
         result = THEME;
     } else if (!agenda_choose(choice)) result = choice;
     return result;
+}
+
+uint64_t clock_now(void) {
+    FILETIME f;
+    GetSystemTimeAsFileTime(&f);
+    return (((uint64_t)f.dwHighDateTime << 32) | f.dwLowDateTime) / 10000u;
 }
 
 void clock_paths(const uint8_t *styles_dir, size_t a, const uint8_t *favorites_file, size_t b) {
