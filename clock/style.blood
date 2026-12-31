@@ -105,6 +105,53 @@ fn cut(mut s: Sprite, bgr: u64) {
     }
 }
 
+/// Half the size, colours weighted by alpha, for dials much larger than shown:
+/// bilinear sampling alone skips pixels below half scale.
+fn halve(s: Sprite) -> Sprite {
+    let w = std.num.max(s.w / 2u64, 1u64)
+    let h = std.num.max(s.h / 2u64, 1u64)
+    let px: Vec<u8> = std.Vec.filled(w * h * 4u64, 0u8)
+    for y in 0..h {
+        for x in 0..w {
+            let r = 0u32
+            let g = 0u32
+            let b = 0u32
+            let a = 0u32
+            for n in 0..4u64 {
+                let sx = std.num.min(x * 2u64 + n % 2u64, s.w - 1u64)
+                let sy = std.num.min(y * 2u64 + n / 2u64, s.h - 1u64)
+                let i = (sy * s.w + sx) * 4u64
+                let alpha = s.px[i + 3u64].to_u32()
+                r = r + s.px[i].to_u32() * alpha
+                g = g + s.px[i + 1u64].to_u32() * alpha
+                b = b + s.px[i + 2u64].to_u32() * alpha
+                a = a + alpha
+            }
+            if a == 0u32 { continue }
+            let o = (y * w + x) * 4u64
+            px[o] = (r / a).to_u8()
+            px[o + 1u64] = (g / a).to_u8()
+            px[o + 2u64] = (b / a).to_u8()
+            px[o + 3u64] = (a / 4u32).to_u8()
+        }
+    }
+    Sprite { w, h, px, ax: s.ax / 2.0, ay: s.ay / 2.0 }
+}
+
+fn halve_hand(mut hand: Hand) {
+    hand.length = hand.length / 2.0
+    hand.lap = hand.lap / 2.0
+    hand.width = hand.width / 2.0
+    if hand.art is .Some(art) { hand.art = .Some(halve(art)) }
+}
+
+fn halve_style(mut style: Style) {
+    style.dial = halve(style.dial)
+    halve_hand(mut style.hour)
+    halve_hand(mut style.minute)
+    halve_hand(mut style.second)
+}
+
 /// The face that needs no files, drawn with bpx.
 fn builtin_style() -> Style {
     let side = 440u64
