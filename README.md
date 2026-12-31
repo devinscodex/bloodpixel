@@ -107,6 +107,8 @@ menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `sty
 
 **Size** sets the clock's width in pixels, the same for every face; the wheel over the clock does it in steps.
 
+**Show weather** adds a line under the clock from [wttr.in](https://wttr.in), refreshed every half hour. **Weather location** takes a city or postcode; left empty, the place is guessed from your internet address. Nothing is requested while the line is off.
+
 **Choose face...** shows every style with its hands, under Favorites, BloodClock, Classic and All. A face whose ini starts `; Group: Name` gets a tab of its own (up to four). Click one and the clock changes; click its drop (or Ctrl+D) to keep it as a favorite; type to search.
 
 ## Speed

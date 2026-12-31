@@ -16,7 +16,10 @@
 #include <wchar.h>
 #include "palette.h"
 
-enum { CALENDAR = 40, NEW_ALARM = 41, ATTACH = 42, WHOLE_YEAR = 43, DELETE_ALARM = 50000, LIMIT = 64, TEXT = 128 };
+enum { CALENDAR = 40, NEW_ALARM = 41, ATTACH = 42, WHOLE_YEAR = 43, PLACE = 44, DELETE_ALARM = 50000, LIMIT = 64, TEXT = 128 };
+void weather_tick(void);
+void weather_refresh(void);
+void weather_place(wchar_t *out, int n);
 enum { DATE_ID = 100, TIME_ID, DAILY_ID, MESSAGE_ID };
 
 typedef struct {
@@ -24,7 +27,8 @@ typedef struct {
     wchar_t text[TEXT];
 } Alarm;
 
-static wchar_t path[MAX_PATH], layout[MAX_PATH];
+static wchar_t path[MAX_PATH], layout[MAX_PATH], place_file[MAX_PATH];
+static volatile LONG open_place;
 static volatile LONG shown, attached;
 static HWND anchor;  // the clock's window
 static SRWLOCK lock = SRWLOCK_INIT;
@@ -104,6 +108,7 @@ static void restore_calendar(void);
 static void CALLBACK check(HWND h, UINT m, UINT_PTR id, DWORD ms) {
     (void)h, (void)m, (void)id, (void)ms;
     restore_calendar();
+    weather_tick();
     SYSTEMTIME now_time;
     GetLocalTime(&now_time);
     int64_t now = minutes(&now_time);
@@ -136,9 +141,11 @@ void agenda_init(const wchar_t *beside) {
     wchar_t *slash = wcsrchr(path, L'/'), *back = wcsrchr(path, L'\\');
     if (back > slash) slash = back;
     lstrcpynW(layout, path, MAX_PATH);
+    lstrcpynW(place_file, path, MAX_PATH);
     if (slash && (size_t)(slash - path) + 14 < MAX_PATH) {
         lstrcpyW(slash + 1, L"alarms.txt");
         lstrcpyW(layout + (slash - path) + 1, L"calendar.ini");
+        lstrcpyW(place_file + (slash - path) + 1, L"weather.txt");
     }
     shown = (LONG)GetPrivateProfileIntW(L"calendar", L"shown", 0, layout);
     attached = (LONG)GetPrivateProfileIntW(L"calendar", L"attached", 1, layout);
@@ -638,6 +645,39 @@ static DWORD WINAPI new_alarm(void *unused) {
     return 0;
 }
 
+static LRESULT CALLBACK place_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_COMMAND && LOWORD(w) == IDOK) {
+        wchar_t where[64];
+        GetDlgItemTextW(h, MESSAGE_ID, where, 64);
+        FILE *file = _wfopen(place_file, L"w, ccs=UTF-8");
+        if (file) fwprintf(file, L"%ls\n", where), fclose(file);
+        weather_refresh();
+        DestroyWindow(h);
+        return 0;
+    }
+    if (msg == WM_COMMAND && LOWORD(w) == IDCANCEL) { DestroyWindow(h); return 0; }
+    return DefWindowProcW(h, msg, w, l);
+}
+
+static DWORD WINAPI ask_place(void *unused) {
+    (void)unused;
+    load_controls();
+    HWND h = open_window(L"bc_place", L"Weather location", place_proc, scaled(300), scaled(132));
+    HFONT f = font();
+    wchar_t where[64];
+    weather_place(where, 64);
+    child(h, L"STATIC", L"City or postcode; leave empty to go by internet address.", 0, 0, 12, 12, 280, 34, f);
+    HWND edit = child(h, L"EDIT", where, WS_TABSTOP | ES_AUTOHSCROLL, MESSAGE_ID, 12, 52, 276, 24, f);
+    SendMessageW(edit, EM_SETLIMITTEXT, 60, 0);
+    child(h, L"BUTTON", L"OK", WS_TABSTOP | BS_DEFPUSHBUTTON, IDOK, 122, 94, 80, 26, f);
+    child(h, L"BUTTON", L"Cancel", WS_TABSTOP, IDCANCEL, 208, 94, 80, 26, f);
+    SetFocus(edit);
+    serve(h);
+    DeleteObject(f);
+    open_place = 0;
+    return 0;
+}
+
 // The alarms as the menu last listed them.
 static Alarm listed[LIMIT];
 
@@ -681,6 +721,8 @@ int agenda_choose(uint32_t choice) {
         attached = !attached;
         remember(L"attached", attached);
         if (calendar_window) PostMessageW(calendar_window, WM_APP, 0, 0);  // reopens
+    } else if (choice == PLACE) {
+        if (!InterlockedExchange(&open_place, 1)) start(ask_place, NULL);
     } else if (choice == NEW_ALARM) {
         if (!InterlockedExchange(&open_alarm, 1)) start(new_alarm, NULL);
     } else if (choice >= DELETE_ALARM && choice < DELETE_ALARM + LIMIT) {

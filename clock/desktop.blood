@@ -7,8 +7,10 @@ extern service Menu {
     fn menu(window: u64, zoom: u32, flags: u32, style: [u8]) -> u32 = "clock_menu"
     /// The style picked in the menu; returns its length.
     fn chosen(mut name: [u8]) -> u32 = "clock_chosen"
-    /// Today's date, centred in the rows from `top`.
-    fn date(mut pixels: [u8], w: u32, top: u32) = "clock_date"
+    /// The lines under the face from row `top`: 1 the date, 2 the weather.
+    fn strip(mut pixels: [u8], w: u32, top: u32, lines: u32) = "clock_strip"
+    /// Fetch the weather while it is shown; `window` is redrawn when it arrives.
+    fn weather(on: u32, window: u64) = "clock_weather"
     fn fail() = "clock_fail"
     /// The colours of the menu, gallery and calendar, and the theme they are.
     fn theme(back: u32, card: u32, accent: u32, text: u32, muted: u32, name: [u8]) = "clock_theme"
@@ -24,6 +26,7 @@ const TOGGLE_DATE: u32 = 4u32
 const STYLE: u32 = 5u32
 const TOGGLE_TOP: u32 = 6u32
 const THEME: u32 = 9u32
+const TOGGLE_WEATHER: u32 = 11u32
 /// Plus the clock's size in pixels.
 const SIZE: u32 = 1000u32
 const MOVED: u32 = 2u32
@@ -38,6 +41,7 @@ struct Settings {
     zoom: u32
     seconds: bool
     date: bool
+    weather: bool
     top: bool
     x: i32
     y: i32
@@ -53,6 +57,7 @@ fn load_settings(path: str) -> Settings needs { bpx.System } {
         zoom: std.num.max(std.num.min(zoom, 400u64), 25u64).to_u32()
         seconds: (ini_number(text, "seconds") ?? 1u64) != 0u64
         date: (ini_number(text, "date") ?? 0u64) != 0u64
+        weather: (ini_number(text, "weather") ?? 0u64) != 0u64
         top: (ini_number(text, "top") ?? 1u64) != 0u64
         // Stored offset by 32768: monitors left of the first have negative x.
         x: (ini_number(text, "x") ?? 32848u64).to_i32() - 32768i32
@@ -61,7 +66,7 @@ fn load_settings(path: str) -> Settings needs { bpx.System } {
 }
 
 fn save_settings(dir: str, s: Settings) needs { bpx.System } {
-    let text = "style=${s.style}\ntheme=${s.theme}\nsize=${s.size}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\ntop=${if s.top { 1u32 } else { 0u32 }}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
+    let text = "style=${s.style}\ntheme=${s.theme}\nsize=${s.size}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\nweather=${if s.weather { 1u32 } else { 0u32 }}\ntop=${if s.top { 1u32 } else { 0u32 }}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
     let bytes = std.bytes.of_str(text)
     let path = std.bytes.of_str("$dir/clock.ini")
     bpx.System.file_write(path.view_of(), bytes.view_of())
@@ -138,7 +143,8 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
             s.y += by
         }
         shown_side = side
-        let height = side + if s.date { BAR } else { 0u64 }
+        let lines = (if s.date { 1u32 } else { 0u32 }) + (if s.weather { 2u32 } else { 0u32 })
+        let height = side + (if s.date { BAR } else { 0u64 }) + (if s.weather { BAR } else { 0u64 })
         if bpx.Window.open(side.to_u32(), height.to_u32(), s.x, s.y) == 0u32 {
             Menu.fail()
             return
@@ -146,6 +152,7 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
         opened = true
         apply_theme(dir, s.theme)
         bpx.Window.topmost(if s.top { 1u32 } else { 0u32 })
+        Menu.weather(if s.weather { 1u32 } else { 0u32 }, bpx.Window.handle())
         save_settings(dir, s)
         let mid = side.to_f32() / 2.0
         let ox = mid - style.dial.w.to_f32() * k / 2.0
@@ -176,7 +183,7 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
                 std.Vec.copy_from_slice(mut still, 0u64, base.view_of(), 0u64, size)
                 let _ = draw_hand(mut still, side, style.hour, cx, cy, k, h)
                 let _ = draw_hand(mut still, side, style.minute, cx, cy, k, m)
-                if s.date { Menu.date(mut still, side.to_u32(), side.to_u32()) }
+                if lines != 0u32 { Menu.strip(mut still, side.to_u32(), side.to_u32(), lines) }
                 std.Vec.copy_from_slice(mut face, 0u64, still.view_of(), 0u64, size)
             } else {
                 restore(mut face, still.view_of(), side, second_area)
@@ -187,7 +194,7 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
             second_area = drawn
             if dirty.x1 > dirty.x0 { bpx.Window.present(face.view_of(), dirty.x0.to_u32(), dirty.y0.to_u32(), dirty.x1.to_u32(), dirty.y1.to_u32()) }
             let period = if s.seconds { 1000u32 } else { 60000u32 }
-            let flags = (if s.seconds { 1u32 } else { 0u32 }) + (if s.date { 2u32 } else { 0u32 }) + (if s.top { 4u32 } else { 0u32 })
+            let flags = (if s.seconds { 1u32 } else { 0u32 }) + (if s.date { 2u32 } else { 0u32 }) + (if s.top { 4u32 } else { 0u32 }) + (if s.weather { 8u32 } else { 0u32 })
             event = bpx.Window.wait(period - ms % period)
             if event == bpx.MENU {
                 apply_theme(dir, s.theme)  // picks up edits to the file
@@ -199,6 +206,9 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
                 event = MOVED
             } else if event == bpx.APP {
                 event = STYLE  // picked in the face window
+            } else if event == bpx.REDRAW {
+                event = 0u32
+                minute = std.u32.MAX  // draw it all again
             } else if event == bpx.WHEEL_UP {
                 event = SIZE + std.num.min(s.size * 11u32 / 10u32, 1200u32)
             } else if event == bpx.WHEEL_DOWN {
@@ -209,6 +219,7 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
         bpx.Window.position(mut s.x, mut s.y)
         if event == TOGGLE_SECONDS { s.seconds = !s.seconds }
         if event == TOGGLE_DATE { s.date = !s.date }
+        if event == TOGGLE_WEATHER { s.weather = !s.weather }
         if event == TOGGLE_TOP { s.top = !s.top }
         if event >= SIZE { s.size = event - SIZE }
         if event == THEME {

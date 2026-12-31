@@ -20,7 +20,7 @@ static uint8_t *bits;
 static SIZE size;
 static uint32_t event;
 
-enum { CLOSE = 1, MOVED = 2, MENU = 3, APP = 4, WHEEL_UP = 5, WHEEL_DOWN = 6 };
+enum { CLOSE = 1, MOVED = 2, MENU = 3, APP = 4, WHEEL_UP = 5, WHEEL_DOWN = 6, REDRAW = 7 };
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
@@ -31,6 +31,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_EXITSIZEMOVE: event = MOVED; return 0;
     case WM_CLOSE: event = CLOSE; return 0;
     case WM_APP: event = APP; return 0;
+    case WM_APP + 1: event = REDRAW; return 0;
     case WM_MOUSEWHEEL: event = GET_WHEEL_DELTA_WPARAM(w) > 0 ? WHEEL_UP : WHEEL_DOWN; return 0;
     }
     return DefWindowProcW(h, m, w, l);

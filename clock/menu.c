@@ -9,11 +9,13 @@
 // Shared with the face picker.
 wchar_t presets[MAX_PATH], favorites[MAX_PATH], current[MAX_PATH], chosen[MAX_PATH];
 
-enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, PICK_THEME = 60, RESIZE = 1000 };
+enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, TOGGLE_WEATHER = 11, PLACE = 44, PICK_THEME = 60, RESIZE = 1000 };
 enum { THEMES = 16 };
 extern wchar_t theme_name[64];
 
 
+void weather_init(const wchar_t *beside);
+void weather_text(wchar_t *out, int n);
 void agenda_init(const wchar_t *beside);
 void agenda_menu(HMENU top);
 int agenda_choose(uint32_t choice);
@@ -115,6 +117,8 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     AppendMenuW(top, MF_POPUP, (UINT_PTR)looks, L"Theme");
     AppendMenuW(top, MF_STRING | (flags & 1 ? MF_CHECKED : 0), TOGGLE_SECONDS, L"Show seconds");
     AppendMenuW(top, MF_STRING | (flags & 2 ? MF_CHECKED : 0), TOGGLE_DATE, L"Show date");
+    AppendMenuW(top, MF_STRING | (flags & 8 ? MF_CHECKED : 0), TOGGLE_WEATHER, L"Show weather");
+    AppendMenuW(top, MF_STRING, PLACE, L"Weather location...");
     AppendMenuW(top, MF_STRING | (flags & 4 ? MF_CHECKED : 0), TOGGLE_TOP, L"Always on top");
     AppendMenuW(top, MF_SEPARATOR, 0, NULL);
     agenda_menu(top);
@@ -153,6 +157,7 @@ void clock_paths(const uint8_t *styles_dir, size_t a, const uint8_t *favorites_f
     wide(presets, styles_dir, a);
     wide(favorites, favorites_file, b);
     agenda_init(favorites);
+    weather_init(favorites);
 }
 
 // The style picked in the menu, as UTF-8.
@@ -161,13 +166,20 @@ uint32_t clock_chosen(uint8_t *out, size_t n) {
     return bytes > 0 ? (uint32_t)bytes - 1 : 0;
 }
 
-// Today's date in the system font, light on a dark strip, from row `top` down.
-void clock_date(uint8_t *p, size_t n, uint32_t w, uint32_t top) {
+// The date and weather in the system font, light on a dark strip, from row
+// `top` down, one line each.
+void clock_strip(uint8_t *p, size_t n, uint32_t w, uint32_t top, uint32_t lines) {
     size_t row = (size_t)w * 4;
-    if (!row || n / row <= top) return;
+    uint32_t count = (lines & 1) + (lines >> 1 & 1);
+    if (!row || n / row <= top || !count) return;
     uint32_t h = (uint32_t)(n / row) - top;
-    wchar_t text[64];
-    if (!GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, NULL, L"ddd d MMM yyyy", text, 64, NULL)) return;
+    wchar_t text[2][96];
+    uint32_t at = 0;
+    if (lines & 1) {
+        if (!GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, NULL, L"ddd d MMM yyyy", text[at], 96, NULL)) text[at][0] = 0;
+        at++;
+    }
+    if (lines & 2) weather_text(text[at], 96);
     BITMAPINFO info = {0};
     info.bmiHeader.biSize = sizeof info.bmiHeader;
     info.bmiHeader.biWidth = (LONG)w;
@@ -182,8 +194,10 @@ void clock_date(uint8_t *p, size_t n, uint32_t w, uint32_t top) {
         HGDIOBJ font = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(255, 255, 255));
-        RECT r = {0, 0, (LONG)w, (LONG)h};
-        DrawTextW(dc, text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        for (uint32_t i = 0; i < count; i++) {
+            RECT r = {2, (LONG)(h * i / count), (LONG)w - 2, (LONG)(h * (i + 1) / count)};
+            DrawTextW(dc, text[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
         GdiFlush();
         for (size_t i = 0; i < (size_t)h * row; i += 4) {
             uint32_t c = mask[i + 1], back = 200;
