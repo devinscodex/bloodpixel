@@ -143,6 +143,18 @@ fn run() needs { bpx.Window } {
 
 Right click returns `MENU`; close with Alt+F4. On Windows: `blood build dot.main --release`.
 
+## Install on Windows
+
+In PowerShell, no admin rights needed:
+
+```powershell
+irm https://raw.githubusercontent.com/devinscodex/bloodpixel/main/install.ps1 | iex
+```
+
+It puts the clock in `%LOCALAPPDATA%\Programs\BloodClock` with a Start menu
+entry, and the release's own faces (CC0) in `%APPDATA%\bpx\styles`. `install.ps1`
+says how to remove it.
+
 ## Build and check
 
 ```sh
