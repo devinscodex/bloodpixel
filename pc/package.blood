@@ -1,9 +1,0 @@
-Package {
-    name: "pc"
-    version: "0.1.0"
-    entry: "pc.main"
-    ffi: Ffi {
-        symbols: ["pc_*"]
-        windows: Link { c_sources: ["win.c"], libs: ["libvcruntime", "user32", "gdi32", "advapi32", "dxgi", "iphlpapi", "powrprof", "dwmapi", "uxtheme"] }
-    }
-}

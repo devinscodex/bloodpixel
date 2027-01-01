@@ -884,13 +884,6 @@ static void changed(void) {
 
 static void redraw(HWND h) { RedrawWindow(h, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN); }
 
-// The theme changed: theme.c calls this so open windows take the new colours.
-void agenda_recolour(void) {
-    changed();
-    HWND h = day_window;
-    if (h) blood_frame(h), redraw(h);
-}
-
 static void complain(HWND h, const wchar_t *what) {
     MessageBoxW(h, what, L"Calendar", MB_OK | MB_ICONWARNING);
 }

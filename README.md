@@ -31,7 +31,7 @@ beside C, Rust, assembly, Python and Canvas 2D: [CASESTUDY.md](CASESTUDY.md).
 | `app/` | application window: pen input, picture view, menu, dialogs |
 | `examples/paint/` | a small drawing program over `app/` |
 | `clock/` | first application: a clock over ClocX styles, desktop and web |
-| `pc/` | `bloodpc.exe`, My PC: a summary of the machine and CPU and memory benchmarks |
+| `faces/` | BloodClock's own face collection, CC0-1.0 |
 
 ## Drawing
 
@@ -172,7 +172,7 @@ menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `sty
 
 **Start with Windows** adds the clock to your sign-in programs; **Lock position and size** stops dragging and wheel resizing. One clock runs per settings folder: starting it again brings the running one forward.
 
-**Theme** recolours the menu, gallery and calendar: Blood, Forest, or a file of five `#RRGGBB` colours in `%APPDATA%/bpx/themes`. **Edit this theme** opens it; save and right-click the clock; an open calendar recolours at once when you pick a theme. Faces go in `%APPDATA%/bpx/styles`; with none there and no ClocX, a built-in face is used.
+Faces go in `%APPDATA%/bpx/styles`; with none there and no ClocX, a built-in face is used. **Import...** and **Export...** in the face window (Ctrl+I, Ctrl+E, or drop files on it) pass a face around as one `.bloodface` file.
 
 **Size** sets the clock's width in pixels, the same for every face; the wheel over the clock does it in steps.
 
@@ -180,13 +180,9 @@ menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `sty
 
 **Show > Numerals** swaps the face's numerals (none, 1-12, Roman, runes, Cistercian, pentadic, kanji), drawn at the clock's size. It needs a dial without numerals beside the face, `<name>.blank` (a PNG), with `NumeralRadius` (thousandths of the dial), `NumeralColor` and, on a see-through dial, `NumeralHalo` (BGR) in the face's ini; `Numerals=runes` there also draws that set "as painted". `tools/blank_dials.py` makes these for the BloodClock art pack. Other faces keep their painted numerals.
 
-**Show > Chronograph dials** adds three small dials over any face: running seconds (left), stopwatch minutes (right) and the timer's time left (below). **Stopwatch & timer** starts, pauses and resets the stopwatch and sets a timer of 1, 5, 10, 25 or your own number of minutes. While the stopwatch runs, the big second hand follows it; a row under the face shows its time to tenths and the timer's time left. The timer rings like an alarm. Both carry on while the clock is closed, and a timer that ran out meanwhile rings once at the next start.
+**Stopwatch & timer** starts, pauses and resets the stopwatch and sets a timer of 1, 5, 10, 25 or your own number of minutes. While the stopwatch runs, the big second hand follows it; a row under the face shows its time to tenths and the timer's time left. The timer rings like an alarm. Both carry on while the clock is closed, and a timer that ran out meanwhile rings once at the next start.
 
-**Show > Live effect** adds motion over any face. **Blood fill** stands blood in the dial under the numerals and hands: it rises with the share of the day gone and empties at midnight, or starts full and drains. **Hourglass** is a small glass of blood that runs out over the hour and starts again, or over the countdown timer while one runs. **Clockwork** turns meshing gears behind the hands, a tick a second.
-
-**My PC...** starts `bloodpc.exe` from the clock's folder: Windows, board, CPU, memory, graphics, display, disk and address details with **Copy**, a GPU page (information only) and CPU and memory benchmarks whose best results are kept in `%APPDATA%/bpx/bench.txt`.
-
-**Choose face...** shows every style with its hands, under Favorites, BloodClock, Classic and All. A face whose ini starts `; Group: Name` gets a tab of its own (up to four). Click one and the clock changes; click its drop (or Ctrl+D) to keep it as a favorite; type to search. It opens beside the clock and previews as you go; Enter keeps the face, Esc goes back. The rows under the faces set the numerals, the live effect and the chronograph dials (Ctrl+N, Ctrl+E, Ctrl+H). Double-click the clock to open it.
+**Choose face...** shows every style with its hands, under Favorites, BloodClock, Classic and All. A face whose ini starts `; Group: Name` gets a tab of its own (up to four). Click one and the clock changes; click its drop (or Ctrl+D) to keep it as a favorite; type to search. It opens beside the clock and previews as you go; Enter keeps the face, Esc goes back. The row under the faces sets the numerals (Ctrl+N). Double-click the clock to open it.
 
 ## Speed
 

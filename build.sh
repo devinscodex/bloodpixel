@@ -1,6 +1,6 @@
 #!/bin/sh
-# clock/web/bpx.wasm, and from WSL the Windows bloodclock.exe, bloodpc.exe and
-# paint.exe (the bpx/app example) when an output folder is given:
+# clock/web/bpx.wasm, and from WSL the Windows bloodclock.exe and paint.exe (the
+# bpx/app example) when an output folder is given:
 #   ./build.sh [/mnt/c/...]
 # Needs Blood and wasm-ld; for Windows also Blood, LLVM and VS Build Tools there.
 # BPX_BUILD names another Windows staging folder (it is emptied first).
@@ -22,9 +22,13 @@ for p in */package.blood examples/*/package.blood; do
     mkdir -p "$out/$d"
     for f in "$d"/*.blood "$d"/*.c "$d"/*.h; do [ -e "$f" ] && cp "$f" "$out/$d/"; done
 done
-for p in clock:bloodclock pc:bloodpc paint:paint; do
+for p in clock:bloodclock paint:paint; do
     exe=${p#*:}.exe
     (cd "$out" && "$win/AppData/Local/Programs/Blood/bin/blood.exe" build "${p%:*}.main" --release -o "$exe")
     cp "$out/$exe" "$1/"
     (cd "$1" && "$editbin" /nologo /SUBSYSTEM:WINDOWS "$exe")
 done
+mkdir -p "$1/styles"
+cp faces/*.* "$1/styles/"
+cp assets/bloodclock.ico tools/icon.ps1 "$out/"
+(cd "$out" && powershell.exe -NoProfile -ExecutionPolicy Bypass -File icon.ps1 "$(wslpath -w "$1/bloodclock.exe")" bloodclock.ico)

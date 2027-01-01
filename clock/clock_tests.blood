@@ -6,10 +6,3 @@ test "ini values skip comments and read hexadecimal" {
     assert(ini_number(ini, "MinuteColor") is .None)
 }
 
-test "a theme file changes only the colours it names" {
-    let got = parse_theme("accent=#2F9E68\nback = #000000 ; night\ntext=nonsense\n", blood_theme())
-    assert got.accent == 0x2F9E68u32
-    assert got.back == 0u32
-    assert got.text == blood_theme().text
-    assert got.muted == blood_theme().muted
-}

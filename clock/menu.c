@@ -9,13 +9,9 @@
 
 // Shared with the face picker.
 wchar_t presets[MAX_PATH], favorites[MAX_PATH];
-static wchar_t chosen[MAX_PATH];  // the theme picked in the menu
 
-enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, TOGGLE_WEATHER = 11, TOGGLE_LOCK = 12, STARTUP = 13, PLACE = 44, PICK_THEME = 60, NUMERALS = 80, RESIZE = 1000,
-       LIVE = 90, FILLS = 94, DRAINS = 95,
-       TOGGLE_DIALS = 14, WATCH_TOGGLE = 15, WATCH_RESET = 16, TIMER_CANCEL = 17, TIMER_CUSTOM = 18, MY_PC = 20, TIMER = 10000 };
-enum { THEMES = 16 };
-extern wchar_t theme_name[64];
+enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, TOGGLE_TOP = 6, FACES = 7, FOLDER = 10, TOGGLE_WEATHER = 11, TOGGLE_LOCK = 12, STARTUP = 13, PLACE = 44, NUMERALS = 80, RESIZE = 1000,
+       WATCH_TOGGLE = 15, WATCH_RESET = 16, TIMER_CANCEL = 17, TIMER_CUSTOM = 18, TIMER = 10000 };
 
 
 void weather_init(const wchar_t *beside);
@@ -34,56 +30,18 @@ static void wide(wchar_t *out, const uint8_t *text, size_t n) {
     out[chars] = 0;
 }
 
-// The themes folder, beside the favorites file.
-static void theme_folder(wchar_t out[MAX_PATH]) {
-    lstrcpynW(out, favorites, MAX_PATH - 80);
-    wchar_t *slash = wcsrchr(out, L'/');
-    if (slash) slash[1] = 0;
-    lstrcatW(out, L"themes");
-}
-
-// Blood, Forest and each file in the folder; returns how many.
-static int list_themes(wchar_t names[THEMES][64]) {
-    lstrcpyW(names[0], L"Blood");
-    lstrcpyW(names[1], L"Forest");
-    int n = 2;
-    wchar_t pattern[MAX_PATH];
-    theme_folder(pattern);
-    lstrcatW(pattern, L"/*.theme");
-    WIN32_FIND_DATAW f;
-    HANDLE find = FindFirstFileW(pattern, &f);
-    if (find == INVALID_HANDLE_VALUE) return n;
-    do {
-        wchar_t *dot = wcsrchr(f.cFileName, L'.');
-        if (dot) *dot = 0;
-        if (n < THEMES && lstrlenW(f.cFileName) < 64 && lstrcmpiW(f.cFileName, L"Blood") && lstrcmpiW(f.cFileName, L"Forest"))
-            lstrcpyW(names[n++], f.cFileName);
-    } while (FindNextFileW(find, &f));
-    FindClose(find);
-    return n;
-}
-
-// Open the current theme's file in Notepad, writing it first if need be. The
-// colours are read again whenever the menu opens.
-static void edit_theme(void) {
-    wchar_t file[MAX_PATH], command[MAX_PATH + 16];
-    theme_folder(file);
-    CreateDirectoryW(file, NULL);
-    wsprintfW(file + lstrlenW(file), L"/%s.theme", theme_name);
-    HANDLE f = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f != INVALID_HANDLE_VALUE) {
-        char text[256];
-        int len = wsprintfA(text, "; Colours as #RRGGBB. Save, then right-click the clock.\r\n"
-                            "back=#%06X\r\ncard=#%06X\r\naccent=#%06X\r\ntext=#%06X\r\nmuted=#%06X\r\n",
-                            shade(INK_BACK), shade(INK_CARD), shade(INK_ACCENT), shade(INK_TEXT), shade(INK_MUTED));
-        DWORD put;
-        WriteFile(f, text, (DWORD)len, &put, NULL);
-        CloseHandle(f);
-    }
-    wsprintfW(command, L"notepad.exe \"%s\"", file);
+// Explorer on the clock's settings folder, which holds the favorites file.
+static void open_folder(void) {
+    wchar_t folder[MAX_PATH], line[MAX_PATH + 48];
+    lstrcpynW(folder, favorites, MAX_PATH);
+    for (wchar_t *c = folder; *c; c++)
+        if (*c == L'/') *c = L'\\';
+    wchar_t *end = wcsrchr(folder, L'\\');
+    if (end) *end = 0;
+    wsprintfW(line, L"explorer.exe \"%s\"", folder);
     STARTUPINFOW start = {sizeof start};
     PROCESS_INFORMATION process;
-    if (CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process))
+    if (CreateProcessW(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process))
         CloseHandle(process.hThread), CloseHandle(process.hProcess);
 }
 
@@ -139,23 +97,6 @@ uint32_t clock_has_faces(const uint8_t *folder, size_t n) {
     return 1;
 }
 
-// bloodpc.exe in the clock's own folder; 0 when it is not there.
-static int my_pc(wchar_t out[MAX_PATH]) {
-    DWORD n = GetModuleFileNameW(NULL, out, MAX_PATH);
-    wchar_t *slash = n && n < MAX_PATH ? wcsrchr(out, L'\\') : NULL;
-    if (!slash || slash - out + 13 >= MAX_PATH) return 0;
-    lstrcpyW(slash + 1, L"bloodpc.exe");
-    return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
-}
-
-static void open_my_pc(void) {
-    wchar_t exe[MAX_PATH];
-    STARTUPINFOW start = {sizeof start};
-    PROCESS_INFORMATION process;
-    if (my_pc(exe) && CreateProcessW(exe, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process))
-        CloseHandle(process.hThread), CloseHandle(process.hProcess);
-}
-
 // The clock's loop stands still while the menu is open: alarms need a timer.
 static void CALLBACK tick_in_menu(HWND h, UINT m, UINT_PTR id, DWORD ms) {
     (void)h, (void)m, (void)id, (void)ms;
@@ -183,14 +124,6 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     AppendMenuW(sizes, MF_STRING | MF_GRAYED, 0, L"Or scroll over the clock");
     AppendMenuW(top, MF_STRING, FACES, L"Choose face...");
     AppendMenuW(top, MF_POPUP, (UINT_PTR)sizes, L"Size");
-    static wchar_t themes[THEMES][64];
-    int themed = list_themes(themes);
-    HMENU looks = CreatePopupMenu();
-    for (int i = 0; i < themed; i++) AppendMenuW(looks, MF_STRING | (lstrcmpiW(themes[i], theme_name) ? 0 : MF_CHECKED), PICK_THEME + i, themes[i]);
-    AppendMenuW(looks, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(looks, MF_STRING, EDIT_THEME, L"Edit this theme...");
-    AppendMenuW(looks, MF_STRING, FOLDER, L"Open clock folder");
-    AppendMenuW(top, MF_POPUP, (UINT_PTR)looks, L"Theme");
     HMENU show = CreatePopupMenu(), options = CreatePopupMenu();
     AppendMenuW(show, MF_STRING | (flags & 1 ? MF_CHECKED : 0), TOGGLE_SECONDS, L"Seconds");
     AppendMenuW(show, MF_STRING | (flags & 2 ? MF_CHECKED : 0), TOGGLE_DATE, L"Date");
@@ -207,16 +140,6 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
         AppendMenuW(numerals, MF_STRING | MF_GRAYED, 0, L"Part of this face's picture");
     }
     AppendMenuW(show, MF_POPUP, (UINT_PTR)numerals, L"Numerals");
-    AppendMenuW(show, MF_STRING | (flags & 64 ? MF_CHECKED : 0), TOGGLE_DIALS, L"Chronograph dials");
-    // In the order of the effects in live.blood.
-    static const wchar_t *const effects[] = {L"None", L"Blood fill", L"Hourglass", L"Clockwork"};
-    HMENU live = CreatePopupMenu();
-    int effect = (int)(flags >> 14 & 3);
-    for (int i = 0; i < 4; i++) AppendMenuW(live, MF_STRING | (i == effect ? MF_CHECKED : 0), LIVE + i, effects[i]);
-    AppendMenuW(live, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(live, MF_STRING | (effect == 1 && !(flags & 65536) ? MF_CHECKED : 0), FILLS, L"Blood fills with the day");
-    AppendMenuW(live, MF_STRING | (effect == 1 && flags & 65536 ? MF_CHECKED : 0), DRAINS, L"Blood drains with the day");
-    AppendMenuW(show, MF_POPUP, (UINT_PTR)live, L"Live effect");
     HMENU timing = CreatePopupMenu();
     AppendMenuW(timing, MF_STRING, WATCH_TOGGLE, flags & 128 ? L"Pause stopwatch" : L"Start stopwatch");
     AppendMenuW(timing, MF_STRING | (flags & 8192 ? 0 : MF_GRAYED), WATCH_RESET, L"Reset stopwatch");
@@ -232,12 +155,11 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     AppendMenuW(options, MF_STRING | (flags & 4 ? MF_CHECKED : 0), TOGGLE_TOP, L"Always on top");
     AppendMenuW(options, MF_STRING | (flags & 16 ? MF_CHECKED : 0), TOGGLE_LOCK, L"Lock position and size");
     AppendMenuW(options, MF_STRING | (starts_with_windows() ? MF_CHECKED : 0), STARTUP, L"Start with Windows");
+    AppendMenuW(options, MF_STRING, FOLDER, L"Open clock folder");
     AppendMenuW(top, MF_POPUP, (UINT_PTR)show, L"Show");
     AppendMenuW(top, MF_POPUP, (UINT_PTR)timing, L"Stopwatch & timer");
     AppendMenuW(top, MF_SEPARATOR, 0, NULL);
     agenda_menu(top, options);
-    wchar_t pc[MAX_PATH];
-    AppendMenuW(top, MF_STRING | (my_pc(pc) ? 0 : MF_GRAYED), MY_PC, L"My PC...");
     AppendMenuW(top, MF_POPUP, (UINT_PTR)options, L"Options");
     AppendMenuW(top, MF_SEPARATOR, 0, NULL);
     AppendMenuW(top, MF_STRING, QUIT, L"Quit");
@@ -253,25 +175,8 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     if (choice == STARTUP) toggle_startup();
     else if (choice == TIMER_CUSTOM) agenda_ask_timer(h);
     else if (choice == FACES) clock_faces(owner, name, n);
-    else if (choice == MY_PC) open_my_pc();
-    else if (choice == EDIT_THEME) edit_theme();
-    else if (choice == FOLDER) {
-        wchar_t command[MAX_PATH + 32];
-        theme_folder(command);
-        wchar_t *end = wcsrchr(command, L'/');
-        if (end) *end = 0;
-        for (wchar_t *c = command; *c; c++)
-            if (*c == L'/') *c = L'\\';
-        wchar_t line[MAX_PATH + 48];
-        wsprintfW(line, L"explorer.exe \"%s\"", command);
-        STARTUPINFOW start = {sizeof start};
-        PROCESS_INFORMATION process;
-        if (CreateProcessW(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process))
-            CloseHandle(process.hThread), CloseHandle(process.hProcess);
-    } else if (choice >= PICK_THEME && choice < PICK_THEME + THEMES) {
-        lstrcpyW(chosen, themes[choice - PICK_THEME]);
-        result = THEME;
-    } else if (!agenda_choose(choice)) result = choice;
+    else if (choice == FOLDER) open_folder();
+    else if (!agenda_choose(choice)) result = choice;
     return result;
 }
 
@@ -286,12 +191,6 @@ void clock_paths(const uint8_t *styles_dir, size_t a, const uint8_t *favorites_f
     wide(favorites, favorites_file, b);
     agenda_init(favorites);
     weather_init(favorites);
-}
-
-// The theme picked in the menu, as UTF-8.
-uint32_t clock_chosen(uint8_t *out, size_t n) {
-    int bytes = WideCharToMultiByte(CP_UTF8, 0, chosen, -1, (char *)out, (int)n, NULL, NULL);
-    return bytes > 0 ? (uint32_t)bytes - 1 : 0;
 }
 
 // The 1-12, Roman and kanji numerals (sets 2, 3 and 7 in numerals.blood) in a

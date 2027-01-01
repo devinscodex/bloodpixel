@@ -16,6 +16,7 @@ param([switch]$Uninstall)
 
     $dir = Join-Path $env:LOCALAPPDATA 'Programs\BloodClock'
     $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\BloodClock.lnk'
+    # bloodpc.exe shipped until 0.2.0: still stopped and removed here.
     $exes = 'bloodclock.exe', 'bloodpc.exe'
     $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 
@@ -51,7 +52,11 @@ param([switch]$Uninstall)
         Stop-Installed
         $faces = Join-Path $env:APPDATA 'bpx\styles'
         New-Item -ItemType Directory -Force $dir, $faces, (Split-Path $link) | Out-Null
-        foreach ($e in $exes) { Copy-Item (Join-Path $tmp $e) $dir -Force }
+        foreach ($e in $exes) {
+            $new = Join-Path $tmp $e
+            $old = Join-Path $dir $e
+            if (Test-Path $new) { Copy-Item $new $old -Force } elseif (Test-Path $old) { Remove-Item $old -Force }
+        }
         Copy-Item (Join-Path $tmp 'styles\*') $faces -Force
 
         $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
@@ -63,7 +68,4 @@ param([switch]$Uninstall)
     }
 
     Write-Host "BloodClock installed in $dir. Start it from the Start menu (BloodClock)."
-    if (-not (Test-Path (Join-Path $env:SystemRoot 'System32\vcruntime140.dll'))) {
-        Write-Warning 'BloodClock needs the Visual C++ runtime: https://aka.ms/vs/17/release/vc_redist.x64.exe'
-    }
 }

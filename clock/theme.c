@@ -1,17 +1,19 @@
-// The theme's colours, set from Blood, and the menu drawn in them.
+// The windows' colours, and the menu drawn dark with a hint of red.
 #define WIN32_LEAN_AND_MEAN
 #define UNICODE
 #include <windows.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <string.h>
 #include "palette.h"
 
-void agenda_recolour(void);
+static const uint32_t given[5] = {0x110809, 0x1D0D0F, 0xB3121F, 0xE8DCC8, 0x8F7B72};  // back card accent text muted
 
-wchar_t theme_name[64] = L"Blood";
-static uint32_t given[5] = {0x110809, 0x1D0D0F, 0xB3121F, 0xE8DCC8, 0x8F7B72};  // back card accent text muted
+// The menu is near neutral: red only marks what is chosen or checked.
+#define MENU_BACK RGB(0x16, 0x15, 0x15)
+#define MENU_HOVER RGB(0x2A, 0x28, 0x28)
+#define MENU_LINE RGB(0x33, 0x30, 0x30)
+#define MENU_TEXT RGB(0xE6, 0xE2, 0xDE)
 
 static uint32_t mix(uint32_t a, uint32_t b, int percent) {
     uint32_t out = 0;
@@ -39,16 +41,6 @@ COLORREF tint(int role) {
 }
 
 static HBRUSH back;
-
-void clock_theme(uint32_t b, uint32_t card, uint32_t accent, uint32_t text, uint32_t muted, const uint8_t *name, size_t n) {
-    uint32_t next[5] = {b, card, accent, text, muted};
-    int recoloured = memcmp(given, next, sizeof given);
-    memcpy(given, next, sizeof given);
-    int chars = n ? MultiByteToWideChar(CP_UTF8, 0, (const char *)name, (int)n, theme_name, 63) : 0;
-    theme_name[chars] = 0;
-    if (back) DeleteObject(back), back = NULL;
-    if (recoloured) agenda_recolour();
-}
 
 enum { ITEMS = 160 };
 
@@ -116,16 +108,21 @@ static LRESULT CALLBACK drawing(HWND h, UINT msg, WPARAM w, LPARAM l) {
         DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)l;
         Item *it = (Item *)d->itemData;
         RECT r = d->rcItem;
-        box(d->hDC, r, (d->itemState & ODS_SELECTED) && !it->separator ? tint(INK_DEEP) : tint(INK_BACK));
+        int selected = (d->itemState & ODS_SELECTED) && !it->separator;
+        box(d->hDC, r, selected ? MENU_HOVER : MENU_BACK);
         if (it->separator) {
             RECT line = {r.left + dpi(12), (r.top + r.bottom) / 2, r.right - dpi(12), (r.top + r.bottom) / 2 + 1};
-            box(d->hDC, line, tint(INK_DEEP));
+            box(d->hDC, line, MENU_LINE);
             return TRUE;
+        }
+        if (selected) {
+            RECT mark = {r.left, r.top, r.left + dpi(2), r.bottom};
+            box(d->hDC, mark, tint(INK_ACCENT));
         }
         HGDIOBJ old = SelectObject(d->hDC, font), brush = SelectObject(d->hDC, GetStockObject(DC_BRUSH)), pen = SelectObject(d->hDC, GetStockObject(NULL_PEN));
         SetDCBrushColor(d->hDC, tint(INK_ACCENT));
         SetBkMode(d->hDC, TRANSPARENT);
-        SetTextColor(d->hDC, tint(INK_TEXT));
+        SetTextColor(d->hDC, MENU_TEXT);
         int mid = (r.top + r.bottom) / 2;
         if (d->itemState & ODS_CHECKED) {  // a drop of blood
             int x = r.left + dpi(17), size = dpi(5);
@@ -136,7 +133,7 @@ static LRESULT CALLBACK drawing(HWND h, UINT msg, WPARAM w, LPARAM l) {
         RECT text = {r.left + dpi(32), r.top, r.right - dpi(20), r.bottom};
         DrawTextW(d->hDC, it->text, -1, &text, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
         if (it->submenu) {
-            SetDCBrushColor(d->hDC, tint(INK_TEXT));
+            SetDCBrushColor(d->hDC, MENU_TEXT);
             int x = r.right - dpi(14), size = dpi(4);
             POINT point[3] = {{x, mid - size}, {x + size, mid}, {x, mid + size}};
             Polygon(d->hDC, point, 3);
@@ -161,7 +158,7 @@ static void dark_menus(void) {
 
 // Draw `menu` for `owner` until theme_end.
 void theme_begin(HWND owner, HMENU menu) {
-    if (!back) back = CreateSolidBrush(tint(INK_BACK));
+    if (!back) back = CreateSolidBrush(MENU_BACK);
     if (!font) {
         dark_menus();
         font = CreateFontW(-dpi(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
