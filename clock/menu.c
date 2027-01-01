@@ -11,7 +11,7 @@
 wchar_t presets[MAX_PATH], favorites[MAX_PATH];
 
 enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, TOGGLE_TOP = 6, FACES = 7, FOLDER = 10, TOGGLE_WEATHER = 11, TOGGLE_LOCK = 12, STARTUP = 13, PLACE = 44, NUMERALS = 80, RESIZE = 1000,
-       WATCH_TOGGLE = 15, WATCH_RESET = 16, TIMER_CANCEL = 17, TIMER_CUSTOM = 18, TIMER = 10000 };
+       LIVE = 90, FILLS = 94, DRAINS = 95, TOGGLE_DIAL = 14, WATCH_TOGGLE = 15, WATCH_RESET = 16, TIMER_CANCEL = 17, TIMER_CUSTOM = 18, TIMER = 10000 };
 
 
 void weather_init(const wchar_t *beside);
@@ -140,6 +140,16 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
         AppendMenuW(numerals, MF_STRING | MF_GRAYED, 0, L"Part of this face's picture");
     }
     AppendMenuW(show, MF_POPUP, (UINT_PTR)numerals, L"Numerals");
+    AppendMenuW(show, MF_STRING | (flags & 64 ? MF_CHECKED : 0), TOGGLE_DIAL, L"Seconds dial");
+    // In the order of the effects in live.blood.
+    static const wchar_t *const effects[] = {L"None", L"Blood fill", L"Hourglass", L"Clockwork"};
+    HMENU live = CreatePopupMenu();
+    int effect = (int)(flags >> 14 & 3);
+    for (int i = 0; i < 4; i++) AppendMenuW(live, MF_STRING | (i == effect ? MF_CHECKED : 0), LIVE + i, effects[i]);
+    AppendMenuW(live, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(live, MF_STRING | (effect == 1 && !(flags & 65536) ? MF_CHECKED : 0), FILLS, L"Blood fills with the day");
+    AppendMenuW(live, MF_STRING | (effect == 1 && flags & 65536 ? MF_CHECKED : 0), DRAINS, L"Blood drains with the day");
+    AppendMenuW(show, MF_POPUP, (UINT_PTR)live, L"Live effect");
     HMENU timing = CreatePopupMenu();
     AppendMenuW(timing, MF_STRING, WATCH_TOGGLE, flags & 128 ? L"Pause stopwatch" : L"Start stopwatch");
     AppendMenuW(timing, MF_STRING | (flags & 8192 ? 0 : MF_GRAYED), WATCH_RESET, L"Reset stopwatch");
@@ -335,6 +345,13 @@ void clock_strip(uint8_t *p, size_t n, uint32_t w, uint32_t top, uint32_t lines)
         DeleteObject(b);
     }
     DeleteDC(dc);
+}
+
+// The runtime's block cache is off, yet the heap keeps freed pages committed.
+void clock_trim(void) {
+    struct { ULONG version, flags; } optimize = {1, 0};
+    HeapSetInformation(NULL, (HEAP_INFORMATION_CLASS)3 /* HeapOptimizeResources */, &optimize, sizeof optimize);
+    HeapCompact(GetProcessHeap(), 0);
 }
 
 void clock_fail(void) {

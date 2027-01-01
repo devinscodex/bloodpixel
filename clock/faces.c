@@ -28,25 +28,47 @@ static wchar_t current[MAX_PATH];  // the face the clock shows, or was just aske
 static wchar_t (*names)[MAX_PATH];
 static uint32_t count;
 static HWND clock_window;
-static volatile HWND picker_window;
-static volatile LONG open_picker;
+static HWND picker_window;
 
 // What was chosen here and the clock has yet to take, a slot for each setting so
 // that no click hides another: 0 for none, else the value plus one.
-enum { PICK_FACE, PICK_NUMERALS, PICKS };
-static volatile LONG picks[PICKS];
-static wchar_t picked_face[MAX_PATH];
-static SRWLOCK face_lock = SRWLOCK_INIT;
-
+enum { PICK_FACE, PICK_NUMERALS, PICK_EFFECT, PICK_DIAL, PICKS };
 // The clock's settings that the footer shows, as in the flags of clock_menu.
-enum { SWAP = 32, NUMERALS_AT = 8, SHOWN = SWAP | 15 << NUMERALS_AT };
-static volatile LONG settings;
+enum { SWAP = 32, DIAL = 64, NUMERALS_AT = 8, EFFECT_AT = 14, DRAINING = 65536, BLOOD = 1,
+       SHOWN = SWAP | DIAL | 15 << NUMERALS_AT | 3 << EFFECT_AT | DRAINING };
+// The gallery is a process of its own, so that all it takes goes back when it
+// closes: this is what it and the clock tell each other.
+typedef struct {
+    volatile LONG lock;  // over `picked`
+    volatile LONG settings, picks[PICKS];
+    HWND picker;
+    wchar_t picked[MAX_PATH], current[MAX_PATH], presets[MAX_PATH], favorites[MAX_PATH];
+} Shared;
+
+static Shared own, *shared = &own;  // mapped from the first opening on
+
+static Shared *map_shared(HWND clock) {
+    wchar_t name[64];
+    wsprintfW(name, L"BloodClock faces %u", (unsigned)(uintptr_t)clock);
+    HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(Shared), name);
+    return map ? MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, sizeof(Shared)) : NULL;  // held until the program ends
+}
+
+static void lock_picked(void) {
+    while (InterlockedExchange(&shared->lock, 1)) Sleep(1);
+}
+
+static void unlock_picked(void) { InterlockedExchange(&shared->lock, 0); }
+
+#define settings (shared->settings)
 
 static int numerals(void) { return settings >> NUMERALS_AT & 15; }
+static int effect(void) { return settings >> EFFECT_AT & 3; }
+static int drains(void) { return (settings & DRAINING) != 0; }
 
 static int pending(void) {
     for (int i = 0; i < PICKS; i++)
-        if (picks[i]) return 1;
+        if (shared->picks[i]) return 1;
     return 0;
 }
 
@@ -54,31 +76,31 @@ static int pending(void) {
 // its way, and left alone then.
 void clock_state(uint32_t flags) {
     LONG now = (LONG)(flags & SHOWN);
-    if (!pending() && InterlockedExchange(&settings, now) != now && picker_window) InvalidateRect(picker_window, NULL, FALSE);
+    if (!pending() && InterlockedExchange(&settings, now) != now && shared->picker) InvalidateRect(shared->picker, NULL, FALSE);
 }
 
 uint32_t clock_pending(void) { return (uint32_t)pending(); }
 
-uint32_t clock_pick(uint32_t slot) { return slot < PICKS ? (uint32_t)InterlockedExchange(&picks[slot], 0) : 0; }
+uint32_t clock_pick(uint32_t slot) { return slot < PICKS ? (uint32_t)InterlockedExchange(&shared->picks[slot], 0) : 0; }
 
-// The face chosen here, as UTF-8; 0 when none is waiting.
+// The face chosen in the gallery, as UTF-8; 0 when none is waiting.
 uint32_t clock_picked_face(uint8_t *out, size_t n) {
-    if (!InterlockedExchange(&picks[PICK_FACE], 0)) return 0;
-    AcquireSRWLockShared(&face_lock);
-    int bytes = WideCharToMultiByte(CP_UTF8, 0, picked_face, -1, (char *)out, (int)n, NULL, NULL);
-    ReleaseSRWLockShared(&face_lock);
+    if (!InterlockedExchange(&shared->picks[PICK_FACE], 0)) return 0;
+    lock_picked();
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, shared->picked, -1, (char *)out, (int)n, NULL, NULL);
+    unlock_picked();
     return bytes > 0 ? (uint32_t)bytes - 1 : 0;
 }
 
 static void pick(int slot, int value) {
-    InterlockedExchange(&picks[slot], value + 1);
+    InterlockedExchange(&shared->picks[slot], value + 1);
     PostMessageW(clock_window, WM_APP, 0, 0);
 }
 
 static void pick_face(const wchar_t *name) {
-    AcquireSRWLockExclusive(&face_lock);
-    lstrcpyW(picked_face, name);
-    ReleaseSRWLockExclusive(&face_lock);
+    lock_picked();
+    lstrcpyW(shared->picked, name);
+    unlock_picked();
     lstrcpyW(current, name);
     pick(PICK_FACE, 0);
 }
@@ -92,6 +114,16 @@ static void show(LONG next) {
 static void set_numerals(int set) {
     pick(PICK_NUMERALS, set);
     show((settings & ~(15 << NUMERALS_AT)) | set << NUMERALS_AT);
+}
+
+static void set_effect(int which, int drain) {
+    pick(PICK_EFFECT, which | drain << 2);
+    show((settings & ~(3 << EFFECT_AT | DRAINING)) | which << EFFECT_AT | (drain ? DRAINING : 0));
+}
+
+static void set_dial(int on) {
+    pick(PICK_DIAL, on);
+    show(on ? settings | DIAL : settings & ~DIAL);
 }
 
 static int by_name(const void *a, const void *b) { return lstrcmpiW(a, b); }
@@ -232,16 +264,13 @@ void blood_frame(HWND h) {
 static struct { GP(MEMBER) } gp;
 
 static int load_gdiplus(void) {
-    static int ready;
-    if (ready) return 1;
     HMODULE lib = LoadLibraryW(L"gdiplus.dll");
     if (!lib) return 0;
 #define LOAD(field, symbol, args) if (!(gp.field = (void *)GetProcAddress(lib, #symbol))) return 0;
     GP(LOAD)
     struct { UINT32 version; void *log; BOOL a, b; } in = {1, NULL, FALSE, FALSE};
     ULONG_PTR token;
-    ready = !gp.startup(&token, &in, NULL);
-    return ready;
+    return !gp.startup(&token, &in, NULL);
 }
 
 // Value of `key` as a number, or `other`; comments start at `;`.
@@ -378,14 +407,17 @@ static const wchar_t *tab_names[TABS] = {L"Favorites", L"BloodClock", groups[0],
 
 // Sizes at 96 dpi.
 enum { HEADER = 108, CELL_W = 152, CELL_H = 172, THUMB = 128, PAD = 14, SEARCH_W = 200,
-       FOOTER = 98, CHIP_H = 26, CHIP_ROW = 32, CHIP_GAP = 6 };
+       FOOTER = 130, CHIP_H = 26, CHIP_ROW = 32, CHIP_GAP = 6 };
 
-// The footer's chips: a row of numeral sets in the order of numerals.blood, then
-// one that brings faces in and takes them out.
-enum { SETS = 8, CHIP_IMPORT = SETS, CHIP_EXPORT, CHIPS };
+// The footer's chips, a row each: numeral sets in the order of numerals.blood;
+// effects in the order of live.blood, with the blood's two ways and the seconds
+// dial; then what brings faces in and takes them out.
+enum { SETS = 8, EFFECTS = 4, CHIP_FILLS = SETS + EFFECTS, CHIP_DRAINS, CHIP_DIAL, CHIP_IMPORT, CHIP_EXPORT, CHIPS, ROWS = 3 };
 static const wchar_t *const chip_names[CHIPS] = {L"As painted", L"None", L"1-12", L"Roman", L"Runes", L"Cistercian", L"Pentadic", L"Kanji",
+                                                 L"None", L"Blood fill", L"Hourglass", L"Clockwork", L"Fills", L"Drains", L"Seconds dial",
                                                  L"Import...", L"Export..."};
-static const wchar_t *const row_names[] = {L"Numerals", L"Face"};
+static const wchar_t *const row_names[ROWS] = {L"Numerals", L"Effect", L"Face"};
+static const int row_first[ROWS] = {0, SETS, CHIP_IMPORT};
 static int chip_wide[CHIPS], row_label;
 
 typedef struct {
@@ -597,12 +629,6 @@ static void dropped(HWND h, WPARAM w) {
     done(w);
 }
 
-static void accept_drops(HWND h) {
-    HMODULE lib = LoadLibraryW(L"shell32.dll");
-    void(WINAPI * accept)(HWND, BOOL) = lib ? (void *)GetProcAddress(lib, "DragAcceptFiles") : NULL;
-    if (accept) accept(h, TRUE);
-}
-
 static void rounded(void *path, int x, int y, int w, int h, int r) {
     int d = r * 2;
     gp.arc(path, x, y, d, d, 180, 90);
@@ -702,36 +728,48 @@ static RECT tab_rect(int i) {
     return r;
 }
 
-// Measures the footer; returns the client width its longer row needs.
+static int chip_row(int i) { return i < SETS ? 0 : i < CHIP_IMPORT ? 1 : 2; }
+
+// Measures the footer; returns the client width its longest row needs.
 static int measure_chips(void) {
     HDC dc = GetDC(NULL);
     HGDIOBJ old = SelectObject(dc, text_font);
-    int row[2] = {0, 0};
+    int wide[ROWS] = {0};
     SIZE s = {0};
     row_label = 0;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < ROWS; i++) {
         GetTextExtentPoint32W(dc, row_names[i], lstrlenW(row_names[i]), &s);
         row_label = max(row_label, s.cx + scaled(12));
     }
     for (int i = 0; i < CHIPS; i++) {
         GetTextExtentPoint32W(dc, chip_names[i], lstrlenW(chip_names[i]), &s);
         chip_wide[i] = s.cx + scaled(18);
-        row[i >= SETS] += chip_wide[i] + scaled(CHIP_GAP);
+        wide[chip_row(i)] += chip_wide[i] + scaled(CHIP_GAP);
     }
     SelectObject(dc, old);
     ReleaseDC(NULL, dc);
-    return scaled(PAD * 2 - CHIP_GAP) + row_label + max(row[0], row[1]);
+    return scaled(PAD * 2 - CHIP_GAP) + row_label + max(max(wide[0], wide[1]), wide[2]);
 }
 
-// A face with painted numerals has no choice of them.
-static int chip_usable(int i) { return i >= SETS || settings & SWAP; }
+// Fills and Drains belong to the blood.
+static int chip_shown(int i) { return (i != CHIP_FILLS && i != CHIP_DRAINS) || effect() == BLOOD; }
 
-static int chip_on(int i) { return i < SETS && settings & SWAP && numerals() == i; }
+// A face with painted numerals has no choice of them.
+static int chip_usable(int i) { return chip_shown(i) && (i >= SETS || settings & SWAP); }
+
+static int chip_on(int i) {
+    if (i < SETS) return settings & SWAP && numerals() == i;
+    if (i < CHIP_FILLS) return effect() == i - SETS;
+    if (i == CHIP_DIAL) return (settings & DIAL) != 0;
+    return i <= CHIP_DRAINS && drains() == (i == CHIP_DRAINS);
+}
 
 static RECT chip_rect(HWND h, int i) {
-    RECT r;
-    int row = i >= SETS, x = scaled(PAD) + row_label, top = view_bottom(h) + scaled(10 + row * CHIP_ROW);
-    for (int n = row ? SETS : 0; n < i; n++) x += chip_wide[n] + scaled(CHIP_GAP);
+    RECT r = {0, 0, 0, 0};
+    if (!chip_shown(i)) return r;
+    int row = chip_row(i), x = scaled(PAD) + row_label, top = view_bottom(h) + scaled(10 + row * CHIP_ROW);
+    for (int n = row_first[row]; n < i; n++)
+        if (chip_shown(n)) x += chip_wide[n] + scaled(CHIP_GAP);
     SetRect(&r, x, top, x + chip_wide[i], top + scaled(CHIP_H));
     return r;
 }
@@ -748,8 +786,11 @@ static int chip_at(HWND h, POINT p) {
 static void choose_chip(HWND h, int i) {
     if (i < 0) return;
     if (i < SETS) set_numerals(i);
+    else if (i < CHIP_FILLS) set_effect(i - SETS, drains());
+    else if (i == CHIP_DIAL) set_dial(!(settings & DIAL));
     else if (i == CHIP_IMPORT) import_dialog(h);
-    else export_dialog(h);
+    else if (i == CHIP_EXPORT) export_dialog(h);
+    else set_effect(BLOOD, i == CHIP_DRAINS);
 }
 
 // The scroll bar's track and its thumb; meaningful while the cards overflow.
@@ -833,6 +874,7 @@ static void paint(HWND h, HDC screen) {
             ring(g, r.left, r.top, r.right - r.left, r.bottom - r.top, scaled(13), ARGB(255, INK_DEEP), 1.5f);
     }
     for (int i = 0; i < CHIPS; i++) {
+        if (!chip_shown(i)) continue;
         RECT r = chip_rect(h, i);
         if (chip_on(i))
             fill_round(g, r.left, r.top, r.right - r.left, r.bottom - r.top, scaled(12), ARGB(255, INK_ACCENT));
@@ -849,15 +891,16 @@ static void paint(HWND h, HDC screen) {
     RECT title = {scaled(PAD), scaled(10), client.right - scaled(PAD * 2 + SEARCH_W), scaled(48)};
     text_in(dc, L"Choose a face", title, tint(INK_TEXT), title_font, DT_LEFT | DT_VCENTER);
     for (int i = 0; i < TABS; i++) text_in(dc, tab_names[i], tab_rect(i), tint(INK_TEXT), text_font, DT_CENTER | DT_VCENTER);
-    for (int row = 0; row < 2; row++) {
-        RECT r = chip_rect(h, row ? SETS : 0);
+    for (int row = 0; row < ROWS; row++) {
+        RECT r = chip_rect(h, row_first[row]);
         r.left = scaled(PAD), r.right = scaled(PAD) + row_label;
         text_in(dc, row_names[row], r, tint(row || settings & SWAP ? INK_TEXT : INK_FAINT), text_font, DT_LEFT | DT_VCENTER);
     }
-    for (int i = 0; i < CHIPS; i++) text_in(dc, chip_names[i], chip_rect(h, i), tint(chip_usable(i) ? INK_TEXT : INK_FAINT), text_font, DT_CENTER | DT_VCENTER);
-    RECT line = {scaled(PAD), bottom + scaled(10 + CHIP_ROW * 2), client.right - scaled(PAD), client.bottom - scaled(4)};
+    for (int i = 0; i < CHIPS; i++)
+        if (chip_shown(i)) text_in(dc, chip_names[i], chip_rect(h, i), tint(chip_usable(i) ? INK_TEXT : INK_FAINT), text_font, DT_CENTER | DT_VCENTER);
+    RECT line = {scaled(PAD), bottom + scaled(10 + CHIP_ROW * ROWS), client.right - scaled(PAD), client.bottom - scaled(4)};
     if (!(settings & SWAP)) text_in(dc, L"This face's numerals are part of its picture", line, tint(INK_MUTED), text_font, DT_LEFT | DT_VCENTER);
-    text_in(dc, L"Ctrl+N numerals   Ctrl+I import   Ctrl+E export", line, tint(INK_MUTED), text_font, DT_RIGHT | DT_VCENTER);
+    text_in(dc, L"Ctrl+N numerals   Ctrl+E effect   Ctrl+H dial   Ctrl+I import   Ctrl+S export", line, tint(INK_MUTED), text_font, DT_RIGHT | DT_VCENTER);
     BitBlt(screen, 0, 0, client.right, client.bottom, dc, 0, 0, SRCCOPY);
     DeleteObject(head_fill);
     DeleteObject(edge_fill);
@@ -882,9 +925,12 @@ static int card_at(HWND h, POINT p, int *on_drop) {
 
 // Back to the face and settings the window opened with.
 static void put_back(void) {
-    int was = opened_settings >> NUMERALS_AT & 15;
+    int was = opened_settings >> NUMERALS_AT & 15, which = opened_settings >> EFFECT_AT & 3;
+    int drain = (opened_settings & DRAINING) != 0, dial = (opened_settings & DIAL) != 0;
     if (lstrcmpiW(current, opened_with)) pick_face(opened_with);
     if (numerals() != was) set_numerals(was);
+    if (effect() != which || drains() != drain) set_effect(which, drain);
+    if (((settings & DIAL) != 0) != dial) set_dial(dial);
 }
 
 // Ctrl and a letter; 0 for a letter that does nothing.
@@ -893,8 +939,10 @@ static int command(HWND h, WPARAM k) {
     else if (k == 'F') SetFocus(search);
     else if (k == 'N') {
         if (settings & SWAP) set_numerals((numerals() + 1) % SETS);
-    } else if (k == 'I') import_dialog(h);
-    else if (k == 'E') export_dialog(h);
+    } else if (k == 'E') set_effect((effect() + 1) % EFFECTS, drains());
+    else if (k == 'H') set_dial(!(settings & DIAL));
+    else if (k == 'I') import_dialog(h);
+    else if (k == 'S') export_dialog(h);
     else return 0;
     return 1;
 }
@@ -1038,6 +1086,9 @@ static LRESULT CALLBACK picker_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         }
         break;
     case WM_DROPFILES: dropped(h, w); return 0;
+    case WM_TIMER:  // the clock has quit
+        if (!IsWindow(clock_window)) DestroyWindow(h);
+        return 0;
     case WM_KEYDOWN: key(h, w); return 0;
     case WM_CHAR:  // typing anywhere searches
         if (w >= 32) SetFocus(search), SendMessageW(search, WM_CHAR, w, l);
@@ -1050,10 +1101,9 @@ static HFONT make_font(int size, int weight, const wchar_t *face) {
     return CreateFontW(-scaled(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face);
 }
 
-static DWORD WINAPI picker(void *unused) {
-    (void)unused;
+static void picker(void) {
     load_controls();
-    if (!load_faces() || !load_gdiplus()) goto done;
+    if (!load_faces() || !load_gdiplus()) return;
     tab = tab_of_current();
     title_font = make_font(24, FW_BOLD, L"Segoe UI");
     text_font = make_font(13, FW_NORMAL, L"Segoe UI");
@@ -1085,11 +1135,11 @@ static DWORD WINAPI picker(void *unused) {
     if (at.x < screen.rcWork.left) at.x = screen.rcWork.left;
     if (at.y + tall > screen.rcWork.bottom) at.y = screen.rcWork.bottom - tall;
     if (at.y < screen.rcWork.top) at.y = screen.rcWork.top;
-    HWND h = CreateWindowExW(WS_EX_TOPMOST, c.lpszClassName, L"BloodClock", style, at.x, at.y, w, tall, NULL, NULL, NULL, NULL);
+    HWND h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_ACCEPTFILES, c.lpszClassName, L"BloodClock", style, at.x, at.y, w, tall, NULL, NULL, NULL, NULL);
     if (h) {
-        picker_window = h;
+        picker_window = shared->picker = h;
+        SetTimer(h, 1, 1000, NULL);
         blood_frame(h);
-        accept_drops(h);
         search = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 10, 10, h, NULL, NULL, NULL);
         SendMessageW(search, WM_SETFONT, (WPARAM)text_font, TRUE);
         SendMessageW(search, 0x1501 /* EM_SETCUEBANNER */, TRUE, (LPARAM)L"Type to search");
@@ -1104,7 +1154,7 @@ static DWORD WINAPI picker(void *unused) {
         while (IsWindow(h) && GetMessageW(&m, NULL, 0, 0) > 0) {
             // In the search box, these still move about the gallery.
             if (m.message == WM_KEYDOWN && m.hwnd == search) {
-                // Ctrl+I would otherwise type a tab into the search.
+                // Ctrl+I would otherwise type a tab into the search, Ctrl+H rub out a letter.
                 if (GetKeyState(VK_CONTROL) < 0 && m.wParam != 'F' && command(h, m.wParam)) continue;
                 if (m.wParam == VK_DOWN || m.wParam == VK_UP || m.wParam == VK_TAB) {
                     if (m.wParam != VK_TAB) SetFocus(h);
@@ -1125,28 +1175,51 @@ static DWORD WINAPI picker(void *unused) {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
-        search = NULL;
-        picker_window = NULL;
+        shared->picker = NULL;
     }
-    DeleteObject(title_font);
-    if (field) DeleteObject(field), field = NULL;
-    DeleteObject(text_font);
-done:
-    drop_thumbs();
-    open_picker = 0;
-    return 0;
 }
 
 // Open the gallery for the clock window `owner`, which shows the face `name`;
 // one already open comes forward.
 void faces_open(HWND owner, const wchar_t *name) {
-    clock_window = owner;
-    if (InterlockedExchange(&open_picker, 1)) {
-        if (picker_window) SetForegroundWindow(picker_window);
+    static HANDLE gallery;
+    if (gallery && WaitForSingleObject(gallery, 0) == WAIT_TIMEOUT) {
+        if (shared->picker) SetForegroundWindow(shared->picker);
         return;
     }
-    lstrcpynW(current, name, MAX_PATH);
-    HANDLE t = CreateThread(NULL, 0, picker, NULL, 0, NULL);
-    if (t) CloseHandle(t);
-    else open_picker = 0;
+    if (gallery) CloseHandle(gallery), gallery = NULL;
+    if (shared == &own) {
+        Shared *mapped = map_shared(owner);
+        if (!mapped) return;
+        *mapped = own;
+        shared = mapped;
+    }
+    shared->picker = NULL;
+    lstrcpynW(shared->current, name, MAX_PATH);
+    lstrcpyW(shared->presets, presets);
+    lstrcpyW(shared->favorites, favorites);
+    wchar_t exe[MAX_PATH], line[MAX_PATH + 48];
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH)) return;
+    wsprintfW(line, L"\"%s\" --faces %u", exe, (unsigned)(uintptr_t)owner);
+    STARTUPINFOW start = {sizeof start};
+    PROCESS_INFORMATION process;
+    if (CreateProcessW(exe, line, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process))
+        CloseHandle(process.hThread), gallery = process.hProcess;
+}
+
+// In the process faces_open started, show the gallery until it is closed and
+// return 1; in any other, 0.
+uint32_t clock_gallery(void) {
+    const wchar_t *asked = wcsstr(GetCommandLineW(), L"\" --faces ");
+    if (!asked) return 0;
+    clock_window = (HWND)(uintptr_t)wcstoul(asked + 10, NULL, 10);
+    Shared *mapped = map_shared(clock_window);
+    if (!mapped) return 1;
+    shared = mapped;
+    lstrcpyW(presets, shared->presets);
+    lstrcpyW(favorites, shared->favorites);
+    lstrcpyW(current, shared->current);
+    SetProcessDPIAware();
+    picker();
+    return 1;
 }

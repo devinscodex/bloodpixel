@@ -5,6 +5,8 @@ extern service Menu {
     fn paths(presets: [u8], favorites: [u8]) = "clock_paths"
     /// Shows the menu; 0 when dismissed.
     fn menu(window: u64, zoom: u32, flags: u32, style: [u8]) -> u32 = "clock_menu"
+    /// Nonzero in the face window's own process, once that window has closed.
+    fn gallery() -> u32 = "clock_gallery"
     /// Opens the face window, or brings it forward.
     fn faces(window: u64, style: [u8]) = "clock_faces"
     /// The settings the face window shows; `flags` as in `menu`.
@@ -13,7 +15,7 @@ extern service Menu {
     fn pending() -> u32 = "clock_pending"
     /// The face clicked there; returns its length, 0 when none.
     fn picked_face(mut name: [u8]) -> u32 = "clock_picked_face"
-    /// The numerals clicked there, plus one; 0 when not.
+    /// Numerals (1), effect (2) or seconds dial (3) as clicked there, plus one; 0 when not.
     fn pick(slot: u32) -> u32 = "clock_pick"
     /// The plate under the face from row `top`: 1 the date, 2 the weather.
     fn strip(mut pixels: [u8], w: u32, top: u32, lines: u32) = "clock_strip"
@@ -24,6 +26,8 @@ extern service Menu {
     /// 0 when a clock with these settings already runs.
     fn single() -> u32 = "clock_single"
     fn fail() = "clock_fail"
+    /// Give memory that has been freed back to the system.
+    fn trim() = "clock_trim"
     /// Ring due alarms and reminders, show the calendar, refresh the weather.
     fn tick() = "clock_tick"
     /// Wall-clock milliseconds, UTC.
@@ -46,6 +50,7 @@ const PICKED: u32 = 5u32
 const TOGGLE_TOP: u32 = 6u32
 const TOGGLE_LOCK: u32 = 12u32
 const TOGGLE_WEATHER: u32 = 11u32
+const TOGGLE_DIAL: u32 = 14u32
 const WATCH_TOGGLE: u32 = 15u32
 const WATCH_RESET: u32 = 16u32
 const TIMER_CANCEL: u32 = 17u32
@@ -58,6 +63,12 @@ const SIZE: u32 = 1000u32
 const MOVED: u32 = 2u32
 /// Plus the numeral set.
 const NUMERALS: u32 = 80u32
+/// Plus the live effect.
+const LIVE: u32 = 90u32
+const FILLS: u32 = 94u32
+const DRAINS: u32 = 95u32
+/// Milliseconds between frames of a live effect.
+const FRAME: u32 = 66u32
 const BAR: u64 = 24u64
 /// Shown on a first start, and when the saved face is gone.
 const DEFAULT_FACE: str = "O Negative"
@@ -74,6 +85,11 @@ struct Settings {
     weather: bool
     top: bool
     lock: bool
+    /// The small seconds dial, in place of the centre second hand.
+    dial: bool
+    /// The live effect, and whether the blood drains instead of filling.
+    live: u32
+    drains: bool
     chrono: Chrono
     x: i32
     y: i32
@@ -92,6 +108,9 @@ fn load_settings(path: str) -> Settings needs { bpx.System } {
         weather: (ini_number(text, "weather") ?? 0u64) != 0u64
         top: (ini_number(text, "top") ?? 1u64) != 0u64
         lock: (ini_number(text, "lock") ?? 0u64) != 0u64
+        dial: (ini_number(text, "dials") ?? 0u64) != 0u64
+        live: std.num.min(ini_number(text, "live") ?? 0u64, CLOCKWORK.to_u64()).to_u32()
+        drains: (ini_number(text, "drains") ?? 0u64) != 0u64
         chrono: Chrono {
             sw_start: ini_number(text, "stopwatch_start") ?? 0u64
             sw_held: ini_number(text, "stopwatch_held") ?? 0u64
@@ -105,7 +124,7 @@ fn load_settings(path: str) -> Settings needs { bpx.System } {
 }
 
 fn save_settings(dir: str, s: Settings) needs { bpx.System } {
-    let text = "style=${s.style}\nsize=${s.size}\nnumerals=${set_name(s.numerals)}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\nweather=${if s.weather { 1u32 } else { 0u32 }}\ntop=${if s.top { 1u32 } else { 0u32 }}\nlock=${if s.lock { 1u32 } else { 0u32 }}\nstopwatch_start=${s.chrono.sw_start}\nstopwatch_held=${s.chrono.sw_held}\ntimer_start=${s.chrono.timer_start}\ntimer_length=${s.chrono.timer_length}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
+    let text = "style=${s.style}\nsize=${s.size}\nnumerals=${set_name(s.numerals)}\nseconds=${if s.seconds { 1u32 } else { 0u32 }}\ndate=${if s.date { 1u32 } else { 0u32 }}\nweather=${if s.weather { 1u32 } else { 0u32 }}\ntop=${if s.top { 1u32 } else { 0u32 }}\nlock=${if s.lock { 1u32 } else { 0u32 }}\ndials=${if s.dial { 1u32 } else { 0u32 }}\nlive=${s.live}\ndrains=${if s.drains { 1u32 } else { 0u32 }}\nstopwatch_start=${s.chrono.sw_start}\nstopwatch_held=${s.chrono.sw_held}\ntimer_start=${s.chrono.timer_start}\ntimer_length=${s.chrono.timer_length}\nx=${s.x + 32768i32}\ny=${s.y + 32768i32}\n"
     let bytes = std.bytes.of_str(text)
     let path = std.bytes.of_str("$dir/clock.ini")
     bpx.System.file_write(path.view_of(), bytes.view_of())
@@ -116,7 +135,7 @@ pub fn main() {
     provide { bpx.Window } {
         provide { bpx.System } {
             provide { Menu } {
-                run()
+                if Menu.gallery() == 0u32 { run() }
             }
         }
     }
@@ -213,7 +232,13 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
         let cy = oy + style.dial.ay * k
 
         // `base` is the scaled dial, `still` adds the hour and minute hands,
-        // `face` is what is on screen.
+        // `face` is what is on screen. With an effect or the seconds dial, `still`
+        // holds only what lies over them, the numerals and those hands, and each
+        // frame is `base`, what moves, then `still`.
+        let filling = s.live == BLOOD_FILL
+        let turning = s.live == CLOCKWORK
+        let sanding = s.live == HOURGLASS
+        let layered = s.live != 0u32 || s.dial
         let size = side * height * 4u64
         let base: Vec<u8> = std.Vec.filled(size, 0u8)
         bpx.image(mut base, side, style.dial.px.view_of(), style.dial.w, style.dial.h, mid, mid, k, 0.0)
@@ -223,6 +248,8 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
             bpx.sharpen(mut base, soft.view_of(), side, 0.7)
         }
         solid_disc(mut base, side)
+        // The source art is done with; a new size reads it from disk again.
+        style.dial.px = std.Vec.filled(0u64, 0u8)
         // Drawn after scaling, so the numerals stay sharp.
         let cover: Vec<u8> = std.Vec.filled(if style.marks is .Some(_) { side * side * 4u64 } else { 0u64 }, 0u8)
         if style.marks is .Some(marks) {
@@ -233,7 +260,20 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
                 strokes(mut cover, side, marks.set, cx, cy, radius)
             }
         }
-        if style.marks is .Some(marks) { ink_marks(mut base, cover.view_of(), side, marks) }
+        if !layered {
+            if style.marks is .Some(marks) { ink_marks(mut base, cover.view_of(), side, marks) }
+            cover = std.Vec.filled(0u64, 0u8)
+        }
+        let glass = if filling || turning { vessel(base.view_of(), side) } else { Vessel { x: mid, y: mid, r: 0.0 } }
+        let works = movement_at(side, cx, cy, glass)
+        if turning { bezel(mut base, side, works) }
+        let timer_glass = glass_at(side, cx, cy)
+        // The pixels that change between frames.
+        let moving = if filling { vessel_area(side, glass) } else if sanding { glass_area(side, timer_glass) } else if turning { balance_area(side, works) } else { Rect {} }
+        if s.dial { moving = union(moving, dial_area(side, cx, cy)) }
+        // The escapement's last step drawn into `base`.
+        let geared = std.u32.MAX
+        let ticked = std.u32.MAX
         let still: Vec<u8> = std.Vec.filled(size, 0u8)
         let face: Vec<u8> = std.Vec.filled(size, 0u8)
         let minute = std.u32.MAX
@@ -241,6 +281,8 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
         // What the readout last showed.
         let shown_time = std.u64.MAX
         let event = 0u32
+        // Loading and scaling leave freed blocks behind.
+        Menu.trim()
         while event == 0u32 {
             let ms = bpx.Window.now_ms()
             let second = ms / 1000u32
@@ -252,17 +294,50 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
                 minute = second / 60u32
                 let m = (minute % 60u32).to_f32() / 60.0
                 let h = ((minute / 60u32 % 12u32).to_f32() + m) / 12.0
-                std.Vec.copy_from_slice(mut still, 0u64, base.view_of(), 0u64, size)
+                if layered {
+                    bpx.clear(mut still)
+                    if style.marks is .Some(marks) { ink_marks(mut still, cover.view_of(), side, marks) }
+                } else {
+                    std.Vec.copy_from_slice(mut still, 0u64, base.view_of(), 0u64, size)
+                }
                 let _ = draw_hand(mut still, side, style.hour, cx, cy, k, h)
                 let _ = draw_hand(mut still, side, style.minute, cx, cy, k, m)
-                if lines != 0u32 { Menu.strip(mut still, side.to_u32(), (side + row).to_u32(), lines) }
-                std.Vec.copy_from_slice(mut face, 0u64, still.view_of(), 0u64, size)
+                std.Vec.copy_from_slice(mut face, 0u64, if layered { base.view_of() } else { still.view_of() }, 0u64, size)
+                if lines != 0u32 { Menu.strip(mut face, side.to_u32(), (side + row).to_u32(), lines) }
+                // The plain face restores its second hand from `still`.
+                if lines != 0u32 && !layered { Menu.strip(mut still, side.to_u32(), (side + row).to_u32(), lines) }
                 shown_time = std.u64.MAX
-            } else {
+            }
+            // The gears step at each second; redraw them only while they do.
+            let stepped = Rect {}
+            if turning {
+                let step = second * 1000u32 + std.num.min(ms % 1000u32, 120u32)
+                if step != geared {
+                    geared = step
+                    movement(mut base, side, works, second, smooth((ms % 1000u32).to_f32() / 120.0))
+                    stepped = movement_area(side, works)
+                }
+            }
+            let area = second_area
+            if layered {
+                area = if whole { Rect { x0: 0u64, y0: 0u64, x1: side, y1: side } } else { union(moving, union(stepped, second_area)) }
+                area.y1 = std.num.min(area.y1, side)
+                restore(mut face, base.view_of(), side, area)
+                if filling { blood_fill(mut face, side, glass, day_level(ms, (glass.r * 2.0).to_u32(), s.drains), ms) }
+                if turning { balance(mut face, side, works, ms) }
+                if sanding {
+                    let flip = flip_angle(ms, counting)
+                    let share = sand_share(ms, s.chrono, now)
+                    hourglass(mut face, side, timer_glass, if flip > 0.0 { 0.0 } else { share }, flip, flip == 0.0 && share > 0.0, ms)
+                }
+                if s.dial { seconds_dial(mut face, side, cx, cy, second) }
+                lay(mut face, still.view_of(), side, area)
+            } else if !whole {
                 restore(mut face, still.view_of(), side, second_area)
             }
             let drawn = Rect {}
-            if s.seconds || running { drawn = draw_hand(mut face, side, style.second, cx, cy, k, turn) }
+            // The small dial takes the seconds, the centre hand the stopwatch.
+            if running || (s.seconds && !s.dial) { drawn = draw_hand(mut face, side, style.second, cx, cy, k, turn) }
             // Tenths of the stopwatch and seconds left, in one number.
             let time = if row == 0u64 { 0u64 } else { elapsed(s.chrono, now) / 100u64 * 100000u64 + (remaining(s.chrono, now) + 999u64) / 1000u64 }
             let retimed = row != 0u64 && time != shown_time
@@ -270,16 +345,20 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
                 readout(mut face, side, side, s.chrono, now)
                 shown_time = time
             }
-            let dirty = if whole { Rect { x0: 0u64, y0: 0u64, x1: side, y1: height } } else { union(second_area, drawn) }
+            let dirty = if whole { Rect { x0: 0u64, y0: 0u64, x1: side, y1: height } } else { union(area, drawn) }
             second_area = drawn
             if dirty.x1 > dirty.x0 { bpx.Window.present(face.view_of(), dirty.x0.to_u32(), dirty.y0.to_u32(), dirty.x1.to_u32(), dirty.y1.to_u32()) }
             if retimed && !whole { bpx.Window.present(face.view_of(), 0u32, side.to_u32(), side.to_u32(), (side + row).to_u32()) }
-            let period = if s.seconds || counting { 1000u32 } else { 60000u32 }
-            let pause = if running { 100u32 } else { period - ms % period }
+            let period = if s.live != 0u32 { FRAME } else if s.seconds || counting || s.dial { 1000u32 } else { 60000u32 }
+            let pause = if running { if s.live != 0u32 { FRAME } else { 100u32 } } else { period - ms % period }
             if counting { pause = std.num.min(pause.to_u64(), std.num.max(remaining(s.chrono, now), 1u64)).to_u32() }
-            let flags = (if s.seconds { 1u32 } else { 0u32 }) + (if s.date { 2u32 } else { 0u32 }) + (if s.top { 4u32 } else { 0u32 }) + (if s.weather { 8u32 } else { 0u32 }) + (if s.lock { 16u32 } else { 0u32 }) + (if style.swap { 32u32 } else { 0u32 }) + (if running { 128u32 } else { 0u32 }) + s.numerals * 256u32 + (if counting { 4096u32 } else { 0u32 }) + (if running || s.chrono.sw_held != 0u64 { 8192u32 } else { 0u32 })
+            let flags = (if s.seconds { 1u32 } else { 0u32 }) + (if s.date { 2u32 } else { 0u32 }) + (if s.top { 4u32 } else { 0u32 }) + (if s.weather { 8u32 } else { 0u32 }) + (if s.lock { 16u32 } else { 0u32 }) + (if style.swap { 32u32 } else { 0u32 }) + (if s.dial { 64u32 } else { 0u32 }) + (if running { 128u32 } else { 0u32 }) + s.numerals * 256u32 + (if counting { 4096u32 } else { 0u32 }) + (if running || s.chrono.sw_held != 0u64 { 8192u32 } else { 0u32 }) + s.live * 16384u32 + (if s.drains { 65536u32 } else { 0u32 })
             Menu.state(flags)
-            Menu.tick()
+            // Alarms and weather need no more than a look a second.
+            if ticked != second {
+                ticked = second
+                Menu.tick()
+            }
             event = bpx.Window.wait(pause)
             if event == 0u32 && counting && remaining(s.chrono, Menu.now()) == 0u64 { event = TIMED }
             if event == bpx.MENU {
@@ -318,6 +397,12 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
         if event == TOGGLE_WEATHER { s.weather = !s.weather }
         if event == TOGGLE_TOP { s.top = !s.top }
         if event == TOGGLE_LOCK { s.lock = !s.lock }
+        if event == TOGGLE_DIAL { s.dial = !s.dial }
+        if event >= LIVE && event <= LIVE + CLOCKWORK { s.live = event - LIVE }
+        if event == FILLS || event == DRAINS {
+            s.live = BLOOD_FILL
+            s.drains = event == DRAINS
+        }
         if event == WATCH_TOGGLE { toggle_watch(mut s.chrono, Menu.now()) }
         if event == WATCH_RESET { reset_watch(mut s.chrono) }
         if event == TIMER_CANCEL { s.chrono.timer_length = 0u64 }
@@ -332,6 +417,13 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
             if n != 0u32 && (try std.bytes.Bytes.from_vec(move name).to_str()).ok() is .Some(picked) { s.style = move picked }
             let set = Menu.pick(1u32)
             if set != 0u32 { s.numerals = set - 1u32 }
+            let effect = Menu.pick(2u32)
+            if effect != 0u32 {
+                s.live = (effect - 1u32) % 4u32
+                s.drains = effect > 4u32
+            }
+            let dial = Menu.pick(3u32)
+            if dial != 0u32 { s.dial = dial == 2u32 }
         }
     }
     if opened { save_settings(dir, s) }

@@ -172,7 +172,7 @@ menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `sty
 
 **Start with Windows** adds the clock to your sign-in programs; **Lock position and size** stops dragging and wheel resizing. One clock runs per settings folder: starting it again brings the running one forward.
 
-Faces go in `%APPDATA%/bpx/styles`; with none there and no ClocX, a built-in face is used. **Import...** and **Export...** in the face window (Ctrl+I, Ctrl+E, or drop files on it) pass a face around as one `.bloodface` file.
+Faces go in `%APPDATA%/bpx/styles`; with none there and no ClocX, a built-in face is used. **Import...** and **Export...** in the face window (Ctrl+I, Ctrl+S, or drop files on it) pass a face around as one `.bloodface` file.
 
 **Size** sets the clock's width in pixels, the same for every face; the wheel over the clock does it in steps.
 
@@ -180,9 +180,13 @@ Faces go in `%APPDATA%/bpx/styles`; with none there and no ClocX, a built-in fac
 
 **Show > Numerals** swaps the face's numerals (none, 1-12, Roman, runes, Cistercian, pentadic, kanji), drawn at the clock's size. It needs a dial without numerals beside the face, `<name>.blank` (a PNG), with `NumeralRadius` (thousandths of the dial), `NumeralColor` and, on a see-through dial, `NumeralHalo` (BGR) in the face's ini; `Numerals=runes` there also draws that set "as painted". `tools/blank_dials.py` makes these for the BloodClock art pack. Other faces keep their painted numerals.
 
+**Show > Seconds dial** moves the seconds from the centre hand to a small sunk dial at nine, as on a chronograph. **Stopwatch & timer** starts, pauses and resets the stopwatch and sets a timer of 1, 5, 10, 25 or your own number of minutes. While the stopwatch runs, the big second hand follows it; a row under the face shows its time to tenths and the timer's time left. The timer rings like an alarm. Both carry on while the clock is closed, and a timer that ran out meanwhile rings once at the next start.
+
+**Show > Live effect** adds motion over any face. **Blood fill** is liquid in the dial under the numerals and hands, with waves and bubbles: its level rises with the share of the day gone and empties at midnight, or starts full and drains. **Hourglass** counts seconds: blood pours from the top bulb for a minute, then the glass turns over; while a countdown timer runs it shows the timer instead. **Clockwork** cuts the dial open onto the movement, with a gear train that steps each second and a swinging balance wheel. An effect redraws about fifteen times a second; with none, the clock sleeps until the face changes.
+
 **Stopwatch & timer** starts, pauses and resets the stopwatch and sets a timer of 1, 5, 10, 25 or your own number of minutes. While the stopwatch runs, the big second hand follows it; a row under the face shows its time to tenths and the timer's time left. The timer rings like an alarm. Both carry on while the clock is closed, and a timer that ran out meanwhile rings once at the next start.
 
-**Choose face...** shows every style with its hands, under Favorites, BloodClock, Classic and All. A face whose ini starts `; Group: Name` gets a tab of its own (up to four). Click one and the clock changes; click its drop (or Ctrl+D) to keep it as a favorite; type to search. It opens beside the clock and previews as you go; Enter keeps the face, Esc goes back. The row under the faces sets the numerals (Ctrl+N). Double-click the clock to open it.
+**Choose face...** shows every style with its hands, under Favorites, BloodClock, Classic and All. A face whose ini starts `; Group: Name` gets a tab of its own (up to four). Click one and the clock changes; click its drop (or Ctrl+D) to keep it as a favorite; type to search. It opens beside the clock and previews as you go; Enter keeps the face, Esc goes back. The rows under the faces set the numerals, the live effect and the seconds dial (Ctrl+N, Ctrl+E, Ctrl+H). Double-click the clock to open it.
 
 ## Speed
 

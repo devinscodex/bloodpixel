@@ -106,6 +106,7 @@ static void start(LPTHREAD_START_ROUTINE run, void *arg) {
     if (t) CloseHandle(t);
 }
 
+void clock_trim(void);
 static void restore_calendar(void);
 static void remember(const wchar_t *key, int value);
 static void changed(void);
@@ -1640,6 +1641,7 @@ static void show_calendar(void) {
 static DWORD WINAPI calendar(void *unused) {
     (void)unused;
     while (shown) show_calendar();  // again after attach or detach
+    clock_trim();
     calendar_running = 0;
     return 0;
 }

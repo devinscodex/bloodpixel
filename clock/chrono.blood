@@ -1,6 +1,6 @@
 namespace clock
 
-// Stopwatch, timer, the three small dials and the readout under the face. Times
+// Stopwatch, timer, the small seconds dial and the readout under the face. Times
 // are wall-clock milliseconds (`Menu.now`, UTC), so they run on while the clock
 // is closed and do not care about midnight.
 
@@ -56,6 +56,71 @@ fn timing(c: Chrono) -> bool {
 fn bone() -> bpx.Color { bpx.Color { r: 232u8, g: 220u8, b: 200u8 } }
 fn blood() -> bpx.Color { bpx.Color { r: 208u8, g: 28u8, b: 42u8 } }
 fn night() -> bpx.Color { bpx.Color { r: 17u8, g: 8u8, b: 9u8 } }
+
+/// Centre of the small seconds dial, at nine.
+fn dial_at(side: u64, cx: f32, cy: f32) -> (f32, f32) { (cx - side.to_f32() * 0.145, cy) }
+
+fn dial_radius(side: u64) -> f32 { side.to_f32() * 0.082 }
+
+/// The pixels the seconds dial covers.
+fn dial_area(side: u64, cx: f32, cy: f32) -> Rect {
+    let (x, y) = dial_at(side, cx, cy)
+    square(side, x, y, dial_radius(side) + 2.0)
+}
+
+/// A sunk dial: a chamfer lit from the upper left, a dark grooved floor with the
+/// wall's shadow on it, and ticks. Reads on light and dark faces alike.
+fn dial_plate(mut out: [u8], side: u64, x: f32, y: f32, r: f32) {
+    let wall = (r * 0.14).max(2.0)
+    let area = square(side, x, y, r + 1.0)
+    for row in area.y0..area.y1 {
+        let dy = row.to_f32() + 0.5 - y
+        for col in area.x0..area.x1 {
+            let dx = col.to_f32() + 0.5 - x
+            let d = (dx * dx + dy * dy).sqrt()
+            let cover = unit(r + 0.5 - d)
+            if cover <= 0.0 { continue }
+            let facing = (-dx - dy) * 0.707 / d.max(1.0)
+            let rim = unit(d - (r - wall) + 0.5)
+            let o = (row * side + col) * 4u64
+            if rim < 1.0 {
+                let sx = dx - r * 0.09
+                let sy = dy - r * 0.13
+                let shadow = unit(((sx * sx + sy * sy).sqrt() - r * 0.62) / (r * 0.3))
+                let tone = (1.0 + (d * 2.2).sin() * 0.14) * (1.0 - shadow * 0.65)
+                over(mut out, o, rgb(40.0 * tone, 32.0 * tone, 34.0 * tone), (cover * 255.0).to_u32())
+            }
+            if rim > 0.0 {
+                // The far wall of the recess faces the light, the near one not.
+                let tone = 0.5 - facing * 0.42 + unit((d - r + 1.6) / 1.2) * facing * 0.7
+                over(mut out, o, rgb(226.0 * tone, 208.0 * tone, 188.0 * tone), (cover * rim * 255.0).to_u32())
+            }
+        }
+    }
+    for tick in 0..12u32 {
+        let angle = tick.to_f32() / 12.0 * 6.2831855
+        let main = tick % 3u32 == 0u32
+        let inner = r * (if main { 0.6 } else { 0.7 })
+        bpx.line(mut out, side, x + angle.sin() * inner, y - angle.cos() * inner, x + angle.sin() * r * 0.8, y - angle.cos() * r * 0.8, (r * (if main { 0.07 } else { 0.045 })).max(1.0), bone())
+    }
+}
+
+/// The running-seconds dial, its needle at `second`.
+fn seconds_dial(mut out: [u8], side: u64, cx: f32, cy: f32, second: u32) {
+    let r = dial_radius(side)
+    let (x, y) = dial_at(side, cx, cy)
+    dial_plate(mut out, side, x, y, r)
+    let turn = (second % 60u32).to_f32() / 60.0 * 6.2831855
+    let sin = turn.sin()
+    let cos = turn.cos()
+    let width = (r * 0.085).max(1.3)
+    let length = r * 0.76
+    let tail = length * 0.24
+    // The needle's shadow, then the needle.
+    bpx.line(mut out, side, x - sin * tail + 1.5, y + cos * tail + 2.0, x + sin * length + 1.5, y - cos * length + 2.0, width, bpx.Color { r: 0u8, g: 0u8, b: 0u8, a: 150u8 })
+    bpx.line(mut out, side, x - sin * tail, y + cos * tail, x + sin * length, y - cos * length, width, bone())
+    disc(mut out, side, x, y, (r * 0.12).max(1.8), bone())
+}
 
 // The readout's digits are seven segments on a 6 by 11 grid, scaled by `k`.
 
