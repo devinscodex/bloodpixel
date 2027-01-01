@@ -5,7 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "palette.h"
+
+void agenda_recolour(void);
 
 wchar_t theme_name[64] = L"Blood";
 static uint32_t given[5] = {0x110809, 0x1D0D0F, 0xB3121F, 0xE8DCC8, 0x8F7B72};  // back card accent text muted
@@ -38,10 +41,13 @@ COLORREF tint(int role) {
 static HBRUSH back;
 
 void clock_theme(uint32_t b, uint32_t card, uint32_t accent, uint32_t text, uint32_t muted, const uint8_t *name, size_t n) {
-    given[0] = b, given[1] = card, given[2] = accent, given[3] = text, given[4] = muted;
+    uint32_t next[5] = {b, card, accent, text, muted};
+    int recoloured = memcmp(given, next, sizeof given);
+    memcpy(given, next, sizeof given);
     int chars = n ? MultiByteToWideChar(CP_UTF8, 0, (const char *)name, (int)n, theme_name, 63) : 0;
     theme_name[chars] = 0;
     if (back) DeleteObject(back), back = NULL;
+    if (recoloured) agenda_recolour();
 }
 
 enum { ITEMS = 160 };

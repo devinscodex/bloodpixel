@@ -5,8 +5,18 @@ extern service Menu {
     fn paths(presets: [u8], favorites: [u8]) = "clock_paths"
     /// Shows the menu; 0 when dismissed.
     fn menu(window: u64, zoom: u32, flags: u32, style: [u8]) -> u32 = "clock_menu"
-    /// The style picked in the menu; returns its length.
+    /// The theme picked in the menu; returns its length.
     fn chosen(mut name: [u8]) -> u32 = "clock_chosen"
+    /// Opens the face window, or brings it forward.
+    fn faces(window: u64, style: [u8]) = "clock_faces"
+    /// The settings the face window shows; `flags` as in `menu`.
+    fn state(flags: u32) = "clock_state"
+    /// Nonzero while a click in the face window waits to be taken.
+    fn pending() -> u32 = "clock_pending"
+    /// The face clicked there; returns its length, 0 when none.
+    fn picked_face(mut name: [u8]) -> u32 = "clock_picked_face"
+    /// Numerals (1), effect (2) or dials (3) as clicked there, plus one; 0 when not.
+    fn pick(slot: u32) -> u32 = "clock_pick"
     /// The plate under the face from row `top`: 1 the date, 2 the weather.
     fn strip(mut pixels: [u8], w: u32, top: u32, lines: u32) = "clock_strip"
     /// The twelve numerals of a font set, white on the clear `w` square `cover`.
@@ -35,7 +45,8 @@ extern service Menu {
 const QUIT: u32 = 1u32
 const TOGGLE_SECONDS: u32 = 3u32
 const TOGGLE_DATE: u32 = 4u32
-const STYLE: u32 = 5u32
+/// Something was clicked in the face window.
+const PICKED: u32 = 5u32
 const TOGGLE_TOP: u32 = 6u32
 const THEME: u32 = 9u32
 const TOGGLE_LOCK: u32 = 12u32
@@ -339,6 +350,7 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
             let pause = if running { 100u32 } else { period - ms % period }
             if counting { pause = std.num.min(pause.to_u64(), std.num.max(remaining(s.chrono, now), 1u64)).to_u32() }
             let flags = (if s.seconds { 1u32 } else { 0u32 }) + (if s.date { 2u32 } else { 0u32 }) + (if s.top { 4u32 } else { 0u32 }) + (if s.weather { 8u32 } else { 0u32 }) + (if s.lock { 16u32 } else { 0u32 }) + (if style.swap { 32u32 } else { 0u32 }) + (if s.dials { 64u32 } else { 0u32 }) + (if running { 128u32 } else { 0u32 }) + s.numerals * 256u32 + (if counting { 4096u32 } else { 0u32 }) + (if running || s.chrono.sw_held != 0u64 { 8192u32 } else { 0u32 }) + s.live * 16384u32 + (if s.drains { 65536u32 } else { 0u32 })
+            Menu.state(flags)
             Menu.tick()
             event = bpx.Window.wait(pause)
             if event == 0u32 && counting && remaining(s.chrono, Menu.now()) == 0u64 { event = TIMED }
@@ -351,7 +363,11 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
             } else if event == bpx.MOVED {
                 event = MOVED
             } else if event == bpx.APP {
-                event = STYLE  // picked in the face window
+                event = 0u32  // the face window: seen below
+            } else if event == bpx.DOUBLE_CLICK {
+                let name = std.bytes.of_str(s.style)
+                Menu.faces(bpx.Window.handle(), name.view_of())
+                event = 0u32
             } else if event == bpx.REDRAW {
                 let asked = Menu.custom()
                 if asked != 0u32 {
@@ -365,6 +381,8 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
             } else if event == bpx.WHEEL_DOWN {
                 event = SIZE + std.num.max(s.size * 10u32 / 11u32, 96u32)
             }
+            // A click there can arrive along with another event, or during the menu.
+            if event == 0u32 && Menu.pending() != 0u32 { event = PICKED }
         }
         if event == QUIT { break }
         bpx.Window.position(mut s.x, mut s.y)
@@ -391,11 +409,21 @@ fn run() needs { bpx.Window, bpx.System, Menu } {
             name.truncate(n.to_u64())
             if (try std.bytes.Bytes.from_vec(move name).to_str()).ok() is .Some(picked) { s.theme = move picked }
         }
-        if event == STYLE {
+        // Clicks in the face window, whatever woke the clock.
+        if Menu.pending() != 0u32 {
             let name: Vec<u8> = std.Vec.filled(1024u64, 0u8)
-            let n = Menu.chosen(mut name)
+            let n = Menu.picked_face(mut name)
             name.truncate(n.to_u64())
-            if (try std.bytes.Bytes.from_vec(move name).to_str()).ok() is .Some(picked) { s.style = move picked }
+            if n != 0u32 && (try std.bytes.Bytes.from_vec(move name).to_str()).ok() is .Some(picked) { s.style = move picked }
+            let set = Menu.pick(1u32)
+            if set != 0u32 { s.numerals = set - 1u32 }
+            let effect = Menu.pick(2u32)
+            if effect != 0u32 {
+                s.live = (effect - 1u32) % 4u32
+                s.drains = effect > 4u32
+            }
+            let dials = Menu.pick(3u32)
+            if dials != 0u32 { s.dials = dials == 2u32 }
         }
     }
     if opened { save_settings(dir, s) }

@@ -172,7 +172,7 @@ menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `sty
 
 **Start with Windows** adds the clock to your sign-in programs; **Lock position and size** stops dragging and wheel resizing. One clock runs per settings folder: starting it again brings the running one forward.
 
-**Theme** recolours the menu, gallery and calendar: Blood, Forest, or a file of five `#RRGGBB` colours in `%APPDATA%/bpx/themes`. **Edit this theme** opens it; save and right-click the clock. Faces go in `%APPDATA%/bpx/styles`; with none there and no ClocX, a built-in face is used.
+**Theme** recolours the menu, gallery and calendar: Blood, Forest, or a file of five `#RRGGBB` colours in `%APPDATA%/bpx/themes`. **Edit this theme** opens it; save and right-click the clock; an open calendar recolours at once when you pick a theme. Faces go in `%APPDATA%/bpx/styles`; with none there and no ClocX, a built-in face is used.
 
 **Size** sets the clock's width in pixels, the same for every face; the wheel over the clock does it in steps.
 
@@ -186,7 +186,7 @@ menu. Settings, `favorites.txt` and the error log are in `%APPDATA%/bpx`. A `sty
 
 **My PC...** starts `bloodpc.exe` from the clock's folder: Windows, board, CPU, memory, graphics, display, disk and address details with **Copy**, a GPU page (information only) and CPU and memory benchmarks whose best results are kept in `%APPDATA%/bpx/bench.txt`.
 
-**Choose face...** shows every style with its hands, under Favorites, BloodClock, Classic and All. A face whose ini starts `; Group: Name` gets a tab of its own (up to four). Click one and the clock changes; click its drop (or Ctrl+D) to keep it as a favorite; type to search. It opens beside the clock and previews as you go; Enter keeps the face, Esc goes back.
+**Choose face...** shows every style with its hands, under Favorites, BloodClock, Classic and All. A face whose ini starts `; Group: Name` gets a tab of its own (up to four). Click one and the clock changes; click its drop (or Ctrl+D) to keep it as a favorite; type to search. It opens beside the clock and previews as you go; Enter keeps the face, Esc goes back. The rows under the faces set the numerals, the live effect and the chronograph dials (Ctrl+N, Ctrl+E, Ctrl+H). Double-click the clock to open it.
 
 ## Speed
 
@@ -208,8 +208,10 @@ Desktop text, widgets, text input, Linux.
 
 ## Calendar and alarms (Windows)
 
-Right-click the clock: **Calendar**, **Alarms** to add or delete. In the calendar, the arrows or the wheel change month (double arrows: year) and clicking the title switches between one month and the whole year (also **Year calendar** in the menu); Home returns to today. **Year planner** shows a row for each month with the days running across, weekdays aligned (P in the calendar; Y for the year).
-Click a day in any view to list its events and add, edit or delete them: title, date, all day or time, repeat (week, month, year) and a reminder. Days with events carry a drop of blood. A repeating event is edited and deleted as a whole series, and a month or year without its date (31st, 29 February) is passed over.
+Right-click the clock: **Calendar**, **Alarms** to add or delete. Click the calendar's header (or press Space) to cycle month, year and year planner; the arrows or the wheel change month or year, and Home returns to today. The line at the foot shows the events of the day under the pointer.
+
+Click a day, or just start typing on the calendar, and write the event in the box: `2:30pm Dentist` or `14:30 Dentist` rings at that time, a line without a time is an all-day event. **Edit** sets repeats and reminders.
+
 Events are kept in `%APPDATA%\bpx\calendar.ics`; what the clock does not understand in it is left as it was. **Import calendar file...** reads an `.ics` file: importing an event again updates it, `TZID` times are shown in local time by the file's own time zone definitions, weekly rules may name several days, and other repeat rules (such as "second Tuesday") show on the first date only. An event shows on its start date only, even if it lasts several days.
 Reminders ring like alarms (an all-day event is timed from midnight); one for a single event missed while the clock was closed rings at the next start, those of repeating events only while it runs.
 The calendar sits under the clock and follows it; untick **Attach calendar to clock** to drag it anywhere.

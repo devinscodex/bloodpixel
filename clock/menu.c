@@ -8,9 +8,10 @@
 #include "palette.h"
 
 // Shared with the face picker.
-wchar_t presets[MAX_PATH], favorites[MAX_PATH], current[MAX_PATH], chosen[MAX_PATH];
+wchar_t presets[MAX_PATH], favorites[MAX_PATH];
+static wchar_t chosen[MAX_PATH];  // the theme picked in the menu
 
-enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, STYLE = 5, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, TOGGLE_WEATHER = 11, TOGGLE_LOCK = 12, STARTUP = 13, PLACE = 44, PICK_THEME = 60, NUMERALS = 80, RESIZE = 1000,
+enum { QUIT = 1, TOGGLE_SECONDS = 3, TOGGLE_DATE = 4, TOGGLE_TOP = 6, FACES = 7, EDIT_THEME = 8, THEME = 9, FOLDER = 10, TOGGLE_WEATHER = 11, TOGGLE_LOCK = 12, STARTUP = 13, PLACE = 44, PICK_THEME = 60, NUMERALS = 80, RESIZE = 1000,
        LIVE = 90, FILLS = 94, DRAINS = 95,
        TOGGLE_DIALS = 14, WATCH_TOGGLE = 15, WATCH_RESET = 16, TIMER_CANCEL = 17, TIMER_CUSTOM = 18, MY_PC = 20, TIMER = 10000 };
 enum { THEMES = 16 };
@@ -24,7 +25,7 @@ void agenda_menu(HMENU top, HMENU options);
 int agenda_choose(uint32_t choice);
 void agenda_ask_timer(HWND clock);
 void clock_tick(void);
-void faces_open(HWND owner);
+void faces_open(HWND owner, const wchar_t *name);
 void theme_begin(HWND owner, HMENU menu);
 void theme_end(HWND owner);
 
@@ -161,10 +162,16 @@ static void CALLBACK tick_in_menu(HWND h, UINT m, UINT_PTR id, DWORD ms) {
     clock_tick();
 }
 
+// The face window, for a clock showing the face `name`.
+void clock_faces(uint64_t owner, const uint8_t *name, size_t n) {
+    wchar_t style[MAX_PATH];
+    wide(style, name, n);
+    faces_open((HWND)(uintptr_t)owner, style);
+}
+
 uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t *name, size_t n) {
     HWND h = (HWND)(uintptr_t)owner;
     uint32_t result = 0;
-    wide(current, name, n);
     static const uint32_t choices[] = {120, 160, 200, 260, 320, 400, 500, 640};
     HMENU top = CreatePopupMenu(), sizes = CreatePopupMenu();
     for (int i = 0; i < 8; i++) {
@@ -245,7 +252,7 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     DestroyMenu(top);
     if (choice == STARTUP) toggle_startup();
     else if (choice == TIMER_CUSTOM) agenda_ask_timer(h);
-    else if (choice == FACES) faces_open(h);
+    else if (choice == FACES) clock_faces(owner, name, n);
     else if (choice == MY_PC) open_my_pc();
     else if (choice == EDIT_THEME) edit_theme();
     else if (choice == FOLDER) {
@@ -281,7 +288,7 @@ void clock_paths(const uint8_t *styles_dir, size_t a, const uint8_t *favorites_f
     weather_init(favorites);
 }
 
-// The style picked in the menu, as UTF-8.
+// The theme picked in the menu, as UTF-8.
 uint32_t clock_chosen(uint8_t *out, size_t n) {
     int bytes = WideCharToMultiByte(CP_UTF8, 0, chosen, -1, (char *)out, (int)n, NULL, NULL);
     return bytes > 0 ? (uint32_t)bytes - 1 : 0;

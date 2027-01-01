@@ -21,7 +21,7 @@ static SIZE size;
 static uint32_t event;
 static int locked;
 
-enum { CLOSE = 1, MOVED = 2, MENU = 3, APP = 4, WHEEL_UP = 5, WHEEL_DOWN = 6, REDRAW = 7 };
+enum { CLOSE = 1, MOVED = 2, MENU = 3, APP = 4, WHEEL_UP = 5, WHEEL_DOWN = 6, REDRAW = 7, DBLCLICK = 8 };
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
@@ -30,6 +30,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     // Windows' own caption handling can swallow the button release.
     case WM_NCRBUTTONDOWN: return 0;
     case WM_NCRBUTTONUP: event = MENU; return 0;
+    case WM_LBUTTONDBLCLK:  // locked
+    case WM_NCLBUTTONDBLCLK: event = DBLCLICK; return 0;  // not Windows' maximize
     case WM_EXITSIZEMOVE: event = MOVED; return 0;
     case WM_CLOSE: event = CLOSE; return 0;
     case WM_APP: event = APP; return 0;
@@ -46,6 +48,7 @@ uint32_t bpx_open(uint32_t w, uint32_t h, int32_t x, int32_t y) {
         SetProcessDPIAware();
         ImmDisableIME((DWORD)-1);  // a clock takes no text; this skips the input-method DLLs
         WNDCLASSW c = {0};
+        c.style = CS_DBLCLKS;
         c.lpfnWndProc = proc;
         c.hInstance = GetModuleHandleW(NULL);
         c.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
