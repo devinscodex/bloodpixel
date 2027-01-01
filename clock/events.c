@@ -588,7 +588,7 @@ char *cal_write(const Cal *c, size_t *n) {
     for (int i = 0; i < c->n; i++)
         for (int j = 0; j < c->item[i].text.n; j++) {
             size_t len = strlen(c->item[i].text.line[j]);
-            room += len + len / 72 * 3 + 5;
+            room += len + len / 71 * 3 + 8;  // a fold may come every 71 bytes
         }
     char *out = malloc(room), *to = out;
     if (!out) return NULL;

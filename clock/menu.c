@@ -233,7 +233,7 @@ uint32_t clock_menu(uint64_t owner, uint32_t size, uint32_t flags, const uint8_t
     AppendMenuW(options, MF_STRING | (flags & 16 ? MF_CHECKED : 0), TOGGLE_LOCK, L"Lock position and size");
     AppendMenuW(options, MF_STRING | (starts_with_windows() ? MF_CHECKED : 0), STARTUP, L"Start with Windows");
     AppendMenuW(top, MF_POPUP, (UINT_PTR)show, L"Show");
-    AppendMenuW(top, MF_POPUP, (UINT_PTR)timing, L"Stopwatch && timer");
+    AppendMenuW(top, MF_POPUP, (UINT_PTR)timing, L"Stopwatch & timer");
     AppendMenuW(top, MF_SEPARATOR, 0, NULL);
     agenda_menu(top, options);
     wchar_t pc[MAX_PATH];

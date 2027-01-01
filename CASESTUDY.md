@@ -59,7 +59,7 @@ differs, so only time is compared. CSS has no call to time for one shape.
 
 ## One renderer, many callers
 
-`bpx/abi.blood` is 38 lines of `@export`. From it `blood build --emit cdylib`
+`bpx/abi.blood` is 27 lines of `@export`. From it `blood build --emit cdylib`
 writes a shared library and its C header, and the wasm target writes a module.
 `examples/test.sh` draws one picture from C, Rust, Python, assembly and
 JavaScript and checks all five come out byte for byte the same.
