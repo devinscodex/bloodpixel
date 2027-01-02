@@ -137,6 +137,73 @@ static void repaint(HDC dc, RECT r) {
     RestoreDC(dc, saved);
 }
 
+// The dark menu bar. Windows has no public way to colour one: these are the
+// messages its theme engine sends to a window.
+enum { UAH_BAR = 0x0091, UAH_ITEM = 0x0092 };
+typedef struct { HMENU menu; HDC dc; DWORD flags; } UahMenu;
+typedef struct {
+    DRAWITEMSTRUCT item;
+    UahMenu bar;
+    int position;
+} UahItem;
+
+// 0xRRGGBB, set by bpxapp_menu_colors; Windows' own menus until then.
+static int themed;
+static COLORREF menu_back, menu_hot, menu_text;
+
+static COLORREF colour_of(uint32_t rgb) { return RGB((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255); }
+
+static void fill(HDC dc, const RECT *r, COLORREF colour) {
+    SetDCBrushColor(dc, colour);
+    FillRect(dc, r, GetStockObject(DC_BRUSH));
+}
+
+static void menu_bar(HWND h, const UahMenu *m) {
+    MENUBARINFO info = {sizeof info};
+    RECT at, r;
+    if (!GetMenuBarInfo(h, OBJID_MENU, 0, &info) || !GetWindowRect(h, &at)) return;
+    r = info.rcBar;
+    OffsetRect(&r, -at.left, -at.top);
+    fill(m->dc, &r, menu_back);
+}
+
+static void menu_item(const UahItem *u) {
+    wchar_t text[64];
+    int n = GetMenuStringW(u->bar.menu, (UINT)u->position, text, 64, MF_BYPOSITION);
+    RECT r = u->item.rcItem;
+    UINT state = u->item.itemState;
+    fill(u->bar.dc, &r, state & (ODS_HOTLIGHT | ODS_SELECTED) ? menu_hot : menu_back);
+    SetBkMode(u->bar.dc, TRANSPARENT);
+    SetTextColor(u->bar.dc, state & (ODS_GRAYED | ODS_DISABLED) ? RGB(128, 128, 132) : menu_text);
+    DrawTextW(u->bar.dc, text, n, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | (state & ODS_NOACCEL ? DT_HIDEPREFIX : 0));
+}
+
+// Windows leaves a light line between the menu bar and the client area.
+static void menu_edge(HWND h) {
+    RECT client, at;
+    if (!themed || !GetMenu(h) || !GetClientRect(h, &client) || !GetWindowRect(h, &at)) return;
+    MapWindowPoints(h, NULL, (POINT *)&client, 2);
+    OffsetRect(&client, -at.left, -at.top);
+    client.bottom = client.top;
+    client.top -= 1;
+    HDC dc = GetWindowDC(h);
+    fill(dc, &client, menu_back);
+    ReleaseDC(h, dc);
+}
+
+// Dark drop-down menus (Windows 10 1903 and later), looked up by ordinal as
+// uxtheme does not export these by name.
+static void dark_popups(void) {
+    HMODULE ux = LoadLibraryW(L"uxtheme.dll");
+    if (!ux) return;
+    typedef int (WINAPI *Mode)(int);
+    typedef void (WINAPI *Flush)(void);
+    Mode mode = (Mode)(void *)GetProcAddress(ux, MAKEINTRESOURCEA(135));
+    Flush flush = (Flush)(void *)GetProcAddress(ux, MAKEINTRESOURCEA(136));
+    if (mode) mode(2);  // force dark
+    if (flush) flush();
+}
+
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_POINTERDOWN: pointer(w, l, DOWN); return 0;
@@ -205,6 +272,20 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         while (PeekMessageW(&more, window, WM_TIMER, WM_TIMER, PM_REMOVE)) {}
         push(event(TIMER));
         return 0;
+    }
+    case UAH_BAR:
+        if (!themed) break;
+        menu_bar(h, (const UahMenu *)l);
+        return 1;
+    case UAH_ITEM:
+        if (!themed) break;
+        menu_item((const UahItem *)l);
+        return 1;
+    case WM_NCPAINT:
+    case WM_NCACTIVATE: {
+        LRESULT done = DefWindowProcW(h, m, w, l);
+        menu_edge(h);
+        return done;
     }
     case 0x02CC: return 0x00010019;  // pen: no press-and-hold, flicks or tap feedback
     }
@@ -355,6 +436,19 @@ void bpxapp_strip(const uint8_t *p, size_t n, uint32_t w, uint32_t h) { bpxapp_b
 void bpxapp_timer(uint32_t ms) {
     if (ms) SetTimer(window, 1, ms, NULL);
     else KillTimer(window, 1);
+}
+
+void bpxapp_menu_colors(uint32_t back, uint32_t hot, uint32_t text) {
+    menu_back = colour_of(back);
+    menu_hot = colour_of(hot);
+    menu_text = colour_of(text);
+    themed = 1;
+    // Drop-downs follow the bar: dark ones for a dark bar.
+    if (((back >> 16 & 255) + (back >> 8 & 255) + (back & 255)) < 384) dark_popups();
+    if (window) {
+        DrawMenuBar(window);
+        RedrawWindow(window, NULL, NULL, RDW_FRAME | RDW_INVALIDATE);
+    }
 }
 
 static HMENU menu;  // the last one started

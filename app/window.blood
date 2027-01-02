@@ -82,6 +82,9 @@ pub extern service Window {
     /// Client size in pixels, and dots per inch (96 is 100 %).
     fn client(mut w: u32, mut h: u32, mut dpi: u32) = "bpxapp_client"
     fn title(text: [u8]) = "bpxapp_title"
+    /// Paint the menu bar in these 0xRRGGBB colours, with dark drop-downs
+    /// when `back` is dark. Without this call menus keep Windows' own look.
+    fn menu_colors(back: u32, hot: u32, text: u32) = "bpxapp_menu_colors"
     /// Send `TIMER` every `ms` milliseconds; 0 stops.
     fn timer(ms: u32) = "bpxapp_timer"
     /// `ARROW` or `CROSS` over the client area.
