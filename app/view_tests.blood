@@ -21,3 +21,22 @@ test "the mirrored dirty area covers the mirrored pixels" {
     assert(near(picture_x(v, 800u32, 760.0), 30.0) && near(picture_x(v, 800u32, 720.0), 50.0))
     assert(r.y0 <= 40i32 && r.y1 >= 80i32)
 }
+
+test "insets on every edge keep picture and client coordinates consistent" {
+    for mirror in 0..2u32 {
+        let v = View {
+            zoom: 2.0, ox: 10.0, oy: 20.0, mirror, left: 64u32, background: 0u32,
+            top: 30u32, right: 200u32, bottom: 40u32
+        }
+        let r = client_rect(v, 800u32, 30.0, 40.0, 50.0, 60.0)
+        // Canvas columns 40 and 80, rows 40 and 80 from the inset corner.
+        let x = if mirror != 0u32 { 560.0 } else { 104.0 }
+        assert(near(picture_x(v, 800u32, x), 30.0))
+        assert(near(picture_y(v, 70.0), 40.0))
+        assert(r.x0 <= x.to_i32() && r.x1 >= x.to_i32() && r.y0 <= 70i32 && r.y1 >= 110i32)
+        // Fit centres the picture in what is left between the insets.
+        let f = fit(v, 800u32, 600u32, 100u32, 100u32, 1.0)
+        assert(near(picture_x(f, 800u32, 332.0), 50.0))
+        assert(near(picture_y(f, 295.0), 50.0))
+    }
+}

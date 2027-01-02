@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-enum { DOWN = 1, MOVE, UP, HOVER, CANCEL, KEY, WHEEL, MENU, RESIZE, CLOSE };
+enum { DOWN = 1, MOVE, UP, HOVER, CANCEL, KEY, WHEEL, MENU, RESIZE, CLOSE, TIMER };
 enum { MOUSE, PEN, ERASER, TOUCH };
 enum { CTRL = 1, SHIFT = 2, ALT = 4, SPACE = 8 };
 
@@ -22,7 +22,7 @@ typedef struct {
     uint32_t rotation;
     float x, y, wheel;
 } Event;
-typedef struct { float zoom, ox, oy; uint32_t mirror, left, background; } View;
+typedef struct { float zoom, ox, oy; uint32_t mirror, left, background, top, right, bottom; } View;
 typedef struct { int32_t x0, y0, x1, y1; } Rect;
 
 #define QUEUE 4096u
@@ -199,6 +199,13 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetCursor(cursor);
         return TRUE;
     case WM_CLOSE: push(event(CLOSE)); return 0;
+    case WM_TIMER: {
+        // One pending tick is enough.
+        MSG more;
+        while (PeekMessageW(&more, window, WM_TIMER, WM_TIMER, PM_REMOVE)) {}
+        push(event(TIMER));
+        return 0;
+    }
     case 0x02CC: return 0x00010019;  // pen: no press-and-hold, flicks or tap feedback
     }
     return DefWindowProcW(h, m, w, l);
@@ -234,6 +241,14 @@ uint32_t bpxapp_open(const uint8_t *name, size_t n, uint32_t width, uint32_t hei
     window = CreateWindowExW(0, L"bpxapp", caption, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                              CW_USEDEFAULT, CW_USEDEFAULT, NULL, NULL, c.hInstance, NULL);
     if (!window) return 0;
+    // A dark title bar (attribute 20), looked up so nothing new is linked.
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (dwm) {
+        typedef HRESULT (WINAPI *Set)(HWND, DWORD, LPCVOID, DWORD);
+        Set set = (Set)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        BOOL dark = TRUE;
+        if (set) set(window, 20, &dark, sizeof dark);
+    }
     if (width && height) {
         UINT dpi = GetDpiForWindow(window);
         RECT r = {0, 0, MulDiv((int)width, (int)dpi, 96), MulDiv((int)height, (int)dpi, 96)};
@@ -295,16 +310,17 @@ static void flush(int x0, int y0, int x1, int y1) {
 void bpxapp_present(const uint8_t *p, size_t n, uint32_t w, uint32_t h, const View *v, const Rect *area) {
     around = v->background;
     if (n != (size_t)w * h * 4 || !room()) return;
-    int left = (int)v->left;
-    int x0 = area->x0 > left ? area->x0 : left, y0 = area->y0 > 0 ? area->y0 : 0;
-    int x1 = area->x1 < shown_w ? area->x1 : shown_w, y1 = area->y1 < shown_h ? area->y1 : shown_h;
+    int left = (int)v->left, top = (int)v->top;
+    int right = shown_w - (int)v->right, bottom = shown_h - (int)v->bottom;
+    int x0 = area->x0 > left ? area->x0 : left, y0 = area->y0 > top ? area->y0 : top;
+    int x1 = area->x1 < right ? area->x1 : right, y1 = area->y1 < bottom ? area->y1 : bottom;
     if (x0 >= x1 || y0 >= y1) return;
     float step = 1 / v->zoom, half = v->zoom < 1 ? step / 2 : 0;
     for (int y = y0; y < y1; y++) {
-        float fy = v->oy + y * step;
+        float fy = v->oy + (y - top) * step;
         uint32_t *row = shown + (size_t)y * shown_w;
         for (int x = x0; x < x1; x++) {
-            int column = v->mirror ? shown_w - 1 - x : x - left;
+            int column = v->mirror ? right - 1 - x : x - left;
             float fx = v->ox + column * step;
             uint32_t out = v->background;
             if (fx >= 0 && fy >= 0 && fx < w && fy < h) {
@@ -322,15 +338,23 @@ void bpxapp_present(const uint8_t *p, size_t n, uint32_t w, uint32_t h, const Vi
     flush(x0, y0, x1, y1);
 }
 
-void bpxapp_strip(const uint8_t *p, size_t n, uint32_t w, uint32_t h) {
-    if (n != (size_t)w * h * 4 || !room()) return;
-    int across = (int)w < shown_w ? (int)w : shown_w, down = (int)h < shown_h ? (int)h : shown_h;
-    for (int y = 0; y < down; y++) {
-        const uint8_t *from = p + (size_t)y * w * 4;
-        uint32_t *to = shown + (size_t)y * shown_w;
-        for (int x = 0; x < across; x++, from += 4) to[x] = (uint32_t)from[0] << 16 | (uint32_t)from[1] << 8 | from[2];
+void bpxapp_blit(const uint8_t *p, size_t n, uint32_t w, uint32_t h, uint32_t x, uint32_t y) {
+    if (n != (size_t)w * h * 4 || !room() || x >= (uint32_t)shown_w || y >= (uint32_t)shown_h) return;
+    int across = (int)w < shown_w - (int)x ? (int)w : shown_w - (int)x;
+    int down = (int)h < shown_h - (int)y ? (int)h : shown_h - (int)y;
+    for (int row = 0; row < down; row++) {
+        const uint8_t *from = p + (size_t)row * w * 4;
+        uint32_t *to = shown + (size_t)(y + row) * shown_w + x;
+        for (int i = 0; i < across; i++, from += 4) to[i] = (uint32_t)from[0] << 16 | (uint32_t)from[1] << 8 | from[2];
     }
-    flush(0, 0, across, down);
+    flush((int)x, (int)y, (int)x + across, (int)y + down);
+}
+
+void bpxapp_strip(const uint8_t *p, size_t n, uint32_t w, uint32_t h) { bpxapp_blit(p, n, w, h, 0, 0); }
+
+void bpxapp_timer(uint32_t ms) {
+    if (ms) SetTimer(window, 1, ms, NULL);
+    else KillTimer(window, 1);
 }
 
 static HMENU menu;  // the last one started

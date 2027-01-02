@@ -49,6 +49,8 @@ pub const MENU: u32 = 8u32
 pub const RESIZE: u32 = 9u32
 /// The user asked to close; returning from `main` closes.
 pub const CLOSE: u32 = 10u32
+/// The period set with `timer` passed.
+pub const TIMER: u32 = 11u32
 
 pub const MOUSE: u32 = 0u32
 pub const PEN: u32 = 1u32
@@ -80,6 +82,8 @@ pub extern service Window {
     /// Client size in pixels, and dots per inch (96 is 100 %).
     fn client(mut w: u32, mut h: u32, mut dpi: u32) = "bpxapp_client"
     fn title(text: [u8]) = "bpxapp_title"
+    /// Send `TIMER` every `ms` milliseconds; 0 stops.
+    fn timer(ms: u32) = "bpxapp_timer"
     /// `ARROW` or `CROSS` over the client area.
     fn cursor(shape: u32) = "bpxapp_cursor"
     /// Draw `area` of the client from an opaque `w` x `h` RGBA picture seen
@@ -87,6 +91,8 @@ pub extern service Window {
     fn present(pixels: [u8], w: u32, h: u32, v: View, area: Rect) = "bpxapp_present"
     /// Draw an opaque `w` x `h` RGBA image in the top left corner (a tool bar).
     fn strip(pixels: [u8], w: u32, h: u32) = "bpxapp_strip"
+    /// Draw an opaque `w` x `h` RGBA image with its top left at (`x`, `y`).
+    fn blit(pixels: [u8], w: u32, h: u32, x: u32, y: u32) = "bpxapp_blit"
 }
 
 pub fn no_event() -> Event {
